@@ -1778,7 +1778,11 @@ class LocalReader implements LocalReaderController {
     document.addEventListener('visibilitychange', this.visibilityHandler);
   }
 
-  private hideLoading(): void { element('loadingLayer').classList.add('hidden'); }
+  private hideLoading(): void {
+    (window as unknown as { __ATREADER_LOADING_REVEAL__?: { cancel(): void } })
+      .__ATREADER_LOADING_REVEAL__?.cancel();
+    element('loadingLayer').classList.add('hidden');
+  }
   isReady(): boolean { return this.ready; }
   isDoubleColumn(): boolean { return !this.fixedLayout && this.typography.columnMode === 'double'; }
   isAtBottom(): boolean {
@@ -1876,6 +1880,8 @@ const showFatalError = (error: unknown): void => {
   const message = localReaderError(errorMessage(error));
   localReaderLog('fatal', { bookId: new URLSearchParams(location.search).get('book'), error: message });
   const layer = element('loadingLayer');
+  (window as unknown as { __ATREADER_LOADING_REVEAL__?: { reveal(): void } })
+    .__ATREADER_LOADING_REVEAL__?.reveal();
   layer.classList.add('error');
   element('loadingText').textContent = message;
   document.title = '本地图书打开失败 - 艾特阅读';

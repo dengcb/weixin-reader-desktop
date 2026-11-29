@@ -31,7 +31,8 @@
         "settings",
         "plugin-editor",
         "plugin-installer",
-        "legal-documents"
+        "legal-documents",
+        "bookstore-switcher"
       ]
     }
   },

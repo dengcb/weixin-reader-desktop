@@ -1,29 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import {
-  computeImmersiveHidden,
   createWindowsTitleBar,
   TITLE_BAR_ID,
 } from '../immersive_title_bar';
-
-describe('computeImmersiveHidden', () => {
-  it('三者全真才隐藏', () => {
-    expect(computeImmersiveHidden(true, true, true)).toBe(true);
-  });
-
-  it('全局开关关闭 → 不隐藏（默认态）', () => {
-    expect(computeImmersiveHidden(false, true, true)).toBe(false);
-    expect(computeImmersiveHidden(undefined, true, true)).toBe(false);
-  });
-
-  it('导航栏未隐藏 → 不隐藏', () => {
-    expect(computeImmersiveHidden(true, false, true)).toBe(false);
-    expect(computeImmersiveHidden(true, undefined, true)).toBe(false);
-  });
-
-  it('非阅读页 → 不隐藏（首页/书架保留标题栏）', () => {
-    expect(computeImmersiveHidden(true, true, false)).toBe(false);
-  });
-});
 
 describe('createWindowsTitleBar', () => {
   const hadTauri = typeof (window as any).__TAURI__ !== 'undefined';

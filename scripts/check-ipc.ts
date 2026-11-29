@@ -28,6 +28,7 @@ const capabilityFiles = [
   'src-tauri/capabilities/plugin-editor.json',
   'src-tauri/capabilities/plugin-installer.json',
   'src-tauri/capabilities/legal-documents.json',
+  'src-tauri/capabilities/bookstore-switcher.json',
 ];
 const capabilityCommands = new Set<string>();
 const capabilityIdentifiers = new Set<string>();
@@ -133,7 +134,7 @@ const expectedMainCommands = new Set([
   'switch_bookstore_by_index',
   'get_bookstore_list',
   'apply_site_zoom',
-  'set_immersive_title_bar',
+  'get_immersive_title_bar',
   'ensure_font_cache',
   'get_app_name',
   'get_settings',
@@ -169,7 +170,7 @@ const expectedLocalCommands = new Set([
   'switch_bookstore_by_index',
   'get_bookstore_list',
   'apply_site_zoom',
-  'set_immersive_title_bar',
+  'get_immersive_title_bar',
   'get_app_name',
   'get_settings',
   'patch_settings',

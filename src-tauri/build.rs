@@ -38,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "has_online_sources",
             "open_plugin_catalog",
             "apply_site_zoom",
-            "set_immersive_title_bar",
+            "get_immersive_title_bar",
             "ensure_font_cache",
             "get_app_name",
             "get_app_version",

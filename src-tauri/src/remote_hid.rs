@@ -951,6 +951,10 @@ fn emit_button_ref(ctx: &HidContext, button: ButtonRef, phase: &str) {
     if name == "voice" {
         handle_voice_button(&ctx.app, phase);
     }
+    // TV 长按由壳层直接唤起书城浮层；只有短按才转给页面（切下一站）。
+    if name == "tv" && !crate::bookstore_switcher_window::handle_tv_phase(&ctx.app, phase) {
+        return;
+    }
     let Some(win) = ctx.app.get_webview_window("main") else {
         return;
     };

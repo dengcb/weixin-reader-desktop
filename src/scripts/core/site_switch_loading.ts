@@ -1,13 +1,13 @@
 /**
- * 书城切换过场层（复刻启动动画，index.html 同款视觉）。
+ * 书城切换过场的**页面侧就绪层**（复刻启动动画，index.html 同款视觉）。
  *
- * 切换书城的所有路径（菜单/⌘1~7/书城浮层）最终都由 Rust `switch_to_site`
- * 执行 `win.navigate()`，旧页 JS 上下文销毁、前端拿不到导航事件；而初始化
- * 脚本会在新文档 documentStart 重新执行——过场层因此在注入层实现：
- * documentStart 判定「本次为跨站导航」（referral host 与当前 host 不同或
- * 为空；程序化 navigate 的 referrer 为空，恰好覆盖全部切换路径）后同步
- * 铺上深色过场，`window load` + 320ms（与启动揭示节奏一致）后淡出，
- * 8s 兜底防止慢资源把用户困在过场。
+ * 提交瞬间的遮盖由壳层 `eval` 调 `__ATREADER_VEIL__.show()` 铺进内容层（导航前
+ * 铺、导航带走），页面自身不决定它的显隐。本层接力其后半程：初始化脚本在新文档
+ * documentStart
+ * 判定「本次为跨站导航」（referrer host 与当前 host 不同或为空；程序化
+ * navigate 的 referrer 为空，恰好覆盖全部切换路径）后同步铺上深色过场，
+ * `window load` + 320ms（与启动揭示节奏一致）并等站点就绪探针后淡出，
+ * maxMs 兜底防止慢资源把用户困在过场。
  *
  * 判定不成立（站内跳转、SPA 路由、刷新）则完全不出现。
  */
@@ -15,7 +15,7 @@
 const OVERLAY_ID = 'atreader-site-switch-loading';
 const STYLE_ID = `${OVERLAY_ID}-style`;
 /** 动画周期（毫秒）：相位以墙上时钟为锚（Date.now() % 周期 → 负 delay），
- * 预铺过场与新文档过场共享同一相位轴，交接只剩导航冻结帧的微小相位差 */
+ * 多次导航之间共享同一相位轴，交接只剩导航冻结帧的微小相位差 */
 const BREATHE_MS = 2200;
 const TRAVEL_MS = 1500;
 /** load 事件兜底：长尾资源挂住时不再死等 load（见 mount 内 settle 触发） */
@@ -62,20 +62,22 @@ export interface SwitchLoadingTiming {
   settleMs?: number;
   /** 最长驻留兜底：网络卡死/慢资源不能把用户困在过场里 */
   maxMs?: number;
-  /**
-   * 提交时刻预铺模式：不安排 load 收场（导航会带走整个 JS 上下文），
-   * 仅保留 maxMs 兜底（默认 2.5s）——导航因同站短路/守卫拒绝而未发生时
-   * 过场自动淡出，不会把用户困死。
-   */
-  sticky?: boolean;
   /** 探针注册宽限（毫秒），默认 1500；测试传 0 跳过等待 */
   probeGraceMs?: number;
+  /**
+   * 壳层提交预铺：不安排任何自动收场（导航会带走整个上下文）。
+   * 收口只有两条事件路径——导航成功则上下文销毁，导航失败则壳层
+   * 经 loading KVO 调 dismissPersistentSiteSwitchLoading。无计时器兜底。
+   */
+  persistent?: boolean;
+  /** 过场内容的反向缩放（1/站点缩放），由壳层给出权威值；缺省读全局。 */
+  contentScale?: number;
 }
 
 /**
  * 站点呈现就绪探针：由各书城插件注册（正文已渲染且站点样式已应用）。
  * 过场层撤场前会等待探针为 true（maxMs 硬顶），站点 CSS 迟到的 FOUC 裸页
- * 不会再被提前暴露。探针只作用于非 sticky 的撤场判定。
+ * 不会再被提前暴露。
  */
 let readinessProbe: (() => boolean) | null = null;
 export const setSiteReadinessProbe = (probe: () => boolean): void => {
@@ -132,8 +134,8 @@ html.wxrd-theme-inverted #${OVERLAY_ID} [style*="background-image"] {
   mask: url('${LOGO_DATA_URI}') center / contain no-repeat;
   filter: drop-shadow(0 12px 26px rgba(52, 159, 102, .18));
   animation: atreaderSwitchBreathe ${BREATHE_MS}ms ease-in-out infinite;
-  /* 挂载时注入墙上时钟对齐的负 animation-delay（见 mount），预铺过场与
-     新文档过场因此共享同一相位轴，交接只剩导航冻结帧的微小相位差 */
+  /* 挂载时注入墙上时钟对齐的负 animation-delay（见 mount），相邻两次导航
+     的过场因此共享同一相位轴，交接只剩导航冻结帧的微小相位差 */
 }
 #${OVERLAY_ID} h1 {
   margin: 25px 0 0;
@@ -225,7 +227,7 @@ export const isRecentHomeNav = (
  * 纯判定：当前是否处于启动窗口期（Rust 在初始化脚本里注入启动时间戳）。
  * 启动恢复的首个页面与手动切换在 documentStart 都表现为 referrer 为空，
  * 只能靠 Rust 注入的时间戳区分。窗口期过短阈值会把快速用户的手动切换
- * 误判成启动——铺过场的两处（documentStart 与浮层提交预铺）必须同时使用。
+ * 误判成启动——documentStart 铺过场时必须用它排除启动恢复的首个页面。
  */
 export const isStartupWindow = (
   boot: { launchedAt?: unknown } | undefined,
@@ -256,9 +258,9 @@ export const showSiteSwitchLoading = (
   const view = doc.defaultView ?? window;
   const settleMs = timing.settleMs ?? 320;
   const probeGraceMs = timing.probeGraceMs ?? PROBE_GRACE_MS;
-  // 非 sticky 硬顶 15s：探针未就绪（站点渲染反复重建的混乱期）时过场持续
+  // 硬顶 15s：探针未就绪（站点渲染反复重建的混乱期）时过场持续
   // 遮盖；配合 10s 看门狗重载，用户看到的是「过场 → 完整页面」而非裸页
-  const maxMs = timing.maxMs ?? (timing.sticky ? 2500 : 15000);
+  const maxMs = timing.maxMs ?? 15000;
   const overlayStart = Date.now();
   let dismissed = false;
   // dismiss 必须闭包绑定本调用挂载的节点：showSiteSwitchLoading 幂等，但
@@ -291,7 +293,7 @@ export const showSiteSwitchLoading = (
       + '<p class="status">正在准备阅读空间</p>'
       + '<div class="progress" aria-hidden="true"><div class="progress-block"></div></div></main>';
     // 相位同步：动画锚定墙上时钟（负 delay = 本周期已流逝的部分）。
-    // 预铺过场与新文档过场各自挂载时独立计算，得到同一相位——交接处
+    // 每次导航的过场各自挂载时独立计算，得到同一相位——交接处
     // 不再出现旧文档任意相位 → 新文档 0 相位的随机跳变。
     const logo = overlayEl.querySelector<HTMLElement>('.logo');
     const block = overlayEl.querySelector<HTMLElement>('.progress-block');
@@ -299,12 +301,24 @@ export const showSiteSwitchLoading = (
     if (block) block.style.animationDelay = `-${Date.now() % TRAVEL_MS}ms`;
     (doc.body ?? doc.documentElement)?.appendChild(overlayEl);
     overlay = overlayEl;
-    // readyState 已 complete（注入晚于 load / 测试环境）直接进入稳定驻留；
-    // sticky（提交预铺）不安排 load/settle 收场，只靠 maxMs 兜底
-    if (timing.sticky) {
-      setTimeout(dismiss, maxMs);
-      return;
+    if (timing.persistent) overlayEl.dataset.persistent = '1';
+    // 站点缩放（WKWebView pageZoom / WebView2 ZoomFactor）会同比放大过场内容。
+    // 倍率由壳层给出权威值（页面测不到：WKWebView 的 outerWidth 恒为 0）。
+    // 就绪层可能挂载早于壳层 eval：倍率未到位前**不画内容**，否则先按站点
+    // 缩放画一帧再纠正，用户会看见一瞬间放大的过场。壳层 eval 负责揭示。
+    const content = overlayEl.querySelector<HTMLElement>('main');
+    const scale = timing.contentScale
+      ?? (view as unknown as { __ATREADER_VEIL_SCALE__?: number }).__ATREADER_VEIL_SCALE__;
+    if (content) {
+      if (scale === undefined) {
+        content.style.visibility = 'hidden';
+      } else if (Math.abs(scale - 1) > 0.01) {
+        content.style.zoom = String(scale);
+      }
     }
+    // 持久过场不安排 load/settle/maxMs 收场：由导航或壳层事件收口
+    if (timing.persistent) return;
+    // readyState 已 complete（注入晚于 load / 测试环境）直接进入稳定驻留
     const settle = (): void => {
       // 探针未注册且开局未满宽限期：等插件注册探针（快站 load+320ms 时刻
       // 探针往往尚未就位）；探针已注册则按探针判定，未就绪 300ms 重查，
@@ -354,4 +368,16 @@ export const showSiteSwitchLoading = (
     },
     { once: true },
   );
+};
+
+/**
+ * 壳层收口：只撤「持久过场」（提交预铺）。新文档的就绪过场不带该标记，
+ * 因此导航成功后的收口调用不会误撤它——就绪层继续按探针把关到首绘。
+ */
+export const dismissPersistentSiteSwitchLoading = (doc: Document = document): void => {
+  const overlay = doc.getElementById(OVERLAY_ID);
+  if (!overlay || overlay.dataset.persistent !== '1') return;
+  // 立即移除、不走淡出计时器：disarm 会废掉旧页的 setTimeout，收口不能依赖它。
+  removeCSS(SCROLLBAR_STYLE_ID);
+  overlay.remove();
 };

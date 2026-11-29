@@ -461,7 +461,13 @@ pub fn switch_bookstore_by_index<R: Runtime>(
     window: WebviewWindow<R>,
     index: u8,
 ) -> Result<(), String> {
-    if window.label() != "main" || !crate::menu_model::is_main_window_focused() {
+    // 允许主窗（阅读页快捷键/遥控）与应用自有的书城浮层窗口发起切换；
+    // 浮层持有焦点时主窗自然失焦，不能再拿主窗焦点当门槛。
+    let from_switcher = window.label() == crate::bookstore_switcher_window::LABEL;
+    if window.label() != "main" && !from_switcher {
+        return Err("只有主窗口或书城浮层可以切换阅读来源".to_string());
+    }
+    if !from_switcher && !crate::menu_model::is_main_window_focused() {
         return Err("只有聚焦的主窗口可以切换阅读来源".to_string());
     }
     let settings = crate::settings::read_settings(&app)
@@ -477,10 +483,17 @@ pub fn switch_bookstore_by_index<R: Runtime>(
     // 0 = 本地图书（书架页/上次图书）；1 起对应有序在线站点
     if index == 0 {
         crate::menu::switch_to_local(&app);
+        // 只有浮层自己提交时才收起它；页面（遥控短按）切站不得影响浮层显隐。
+        if from_switcher {
+            crate::bookstore_switcher_window::hide(&app);
+        }
         return Ok(());
     }
     if let Some(site_id) = site_ids.get((index - 1) as usize) {
         crate::menu::switch_to_site(&app, site_id);
+    }
+    if from_switcher {
+        crate::bookstore_switcher_window::hide(&app);
     }
     Ok(())
 }
@@ -520,8 +533,8 @@ pub fn get_bookstore_list<R: Runtime>(
     app: AppHandle<R>,
     window: WebviewWindow<R>,
 ) -> Result<Vec<BookstoreListItem>, String> {
-    if window.label() != "main" {
-        return Err("只有主窗口可以读取书城列表".to_string());
+    if window.label() != "main" && window.label() != crate::bookstore_switcher_window::LABEL {
+        return Err("只有主窗口或书城浮层可以读取书城列表".to_string());
     }
     let settings = crate::settings::read_settings(&app)
         .unwrap_or_else(|_| crate::settings::default_settings());
@@ -590,19 +603,24 @@ pub fn apply_site_zoom<R: Runtime>(app: AppHandle<R>, site_id: String) {
     }
 }
 
-/// 沉浸标题栏：隐藏/恢复主窗口原生标题栏。全局开关 immersiveTitleBar 跟随
-/// 当前站点 hideNavbar，有效态由注入层 TitleBarManager 合成后调用本命令。
+/// 沉浸标题栏：隐藏/恢复主窗口原生标题栏。**内部函数，不是 IPC 命令**——
+/// 页面（站点页与本地页）无权触碰窗口装饰；唯一权威是壳层，在导航起始与设置变更时
+/// 依据「URL 命中阅读站 + 该站 hideNavbar + 全局开关」自行合成。
 /// macOS：Overlay 让内容顶到窗口上沿、红绿灯悬浮（fullSizeContentView）；
-/// Windows/Linux：去装饰，窗口控件由注入层碰顶悬浮条承接。
-#[tauri::command]
+/// Windows/Linux：去装饰，窗口控件由注入层碰顶悬浮条承接（只读该状态）。
 pub fn set_immersive_title_bar<R: Runtime>(app: AppHandle<R>, hidden: bool) {
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
+    // 幂等：设置写入是高频路径（开书连写两条、进度写入等），同值不重设窗口装饰、
+    // 不重复广播、不刷日志。
+    if IMMERSIVE_TITLE_HIDDEN.swap(hidden, Ordering::Relaxed) == hidden {
+        return;
+    }
+    log::info!(target: "immersive", "沉浸标题栏 hidden={hidden}");
     #[cfg(target_os = "macos")]
     {
         use tauri::TitleBarStyle;
-        IMMERSIVE_TITLE_HIDDEN.store(hidden, Ordering::Relaxed);
         let style = if hidden {
             TitleBarStyle::Overlay
         } else {
@@ -631,6 +649,61 @@ pub fn set_immersive_title_bar<R: Runtime>(app: AppHandle<R>, hidden: bool) {
     {
         let _ = win.set_decorations(!hidden);
     }
+    // 只读广播：前端据此建/拆 Windows 碰顶悬浮条，不能反向设置窗口装饰。
+    {
+        use tauri::Emitter;
+        let _ = app.emit("immersive-title-bar-changed", hidden);
+    }
+}
+
+/// 沉浸有效态的壳层唯一判据：全局开关 &&（本地阅读页 || 命中阅读站且该站 hideNavbar）。
+/// 页面不参与判定，也无法覆盖结果。
+pub fn immersive_hidden_for_url<R: Runtime>(app: &AppHandle<R>, url: &tauri::Url) -> bool {
+    let settings = crate::settings::read_settings(app)
+        .unwrap_or_else(|_| crate::settings::default_settings());
+    if settings["global"]["immersiveTitleBar"].as_bool() != Some(true) {
+        return false;
+    }
+    let Some(site_id) = crate::sites::reader_site_id_for_url(app, url) else {
+        return false;
+    };
+    // 本地阅读器没有独立外导航栏，hideNavbar 藏的是标题行本身，沉浸恒按可见处理。
+    if site_id == "local" {
+        return true;
+    }
+    settings["sites"]
+        .get(&site_id)
+        .and_then(|site| site.get("hideNavbar"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+}
+
+/// 设置变更后按主窗当前 URL 重算沉浸（壳层自愈，无需页面参与）。
+pub fn sync_immersive_title_bar<R: Runtime>(app: &AppHandle<R>) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(url) = win.url() else {
+        return;
+    };
+    let hidden = immersive_hidden_for_url(app, &url);
+    set_immersive_title_bar(app.clone(), hidden);
+}
+
+/// 只读查询沉浸有效态（权威仍是壳层）。页面初始化时问一次：壳层在导航起始就广播，
+/// 那时页面监听往往还没注册，缺这次握手 Windows 碰顶控件会漏首帧。
+#[tauri::command]
+pub fn get_immersive_title_bar<R: Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("只有主阅读窗口可以读取沉浸标题栏状态".to_string());
+    }
+    let url = window
+        .url()
+        .map_err(|error| format!("无法读取主窗口地址：{error}"))?;
+    Ok(immersive_hidden_for_url(&app, &url))
 }
 
 #[tauri::command]
@@ -1416,6 +1489,35 @@ mod tests {
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+    /// 沉浸有效态完全由壳层按「URL + 设置」算出，页面不参与、也无从覆盖。
+    #[test]
+    fn immersive_is_decided_by_the_shell_from_url_and_settings() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        let dir = std::env::temp_dir().join(format!(
+            "atreader-immersive-test-{}-{}",
+            std::process::id(),
+            TEST_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut context = mock_context(noop_assets());
+        context.config_mut().identifier = dir.to_string_lossy().into_owned();
+        let app = mock_builder().build(context).unwrap();
+        let handle = app.handle();
+
+        let reader = tauri::Url::parse("atreader://localhost/local-reader").unwrap();
+        let shelf = tauri::Url::parse("atreader://localhost/local-shelf").unwrap();
+
+        // 全局开关关闭：即便是阅读页也不隐藏。
+        crate::settings::update_setting(handle, "global.immersiveTitleBar", json!(false)).unwrap();
+        assert!(!immersive_hidden_for_url(handle, &reader));
+
+        // 全局开关打开：本地阅读页隐藏，本地书架（非阅读页）不隐藏。
+        crate::settings::update_setting(handle, "global.immersiveTitleBar", json!(true)).unwrap();
+        assert!(immersive_hidden_for_url(handle, &reader));
+        assert!(!immersive_hidden_for_url(handle, &shelf));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn temporary_editor_directory(label: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!(
             "wxrd-command-test-{label}-{}-{}",
@@ -1623,6 +1725,42 @@ mod tests {
         let result =
             tauri::async_runtime::block_on(get_runtime_plugin(app.handle().clone(), main)).unwrap();
         assert!(result.is_none());
+    }
+
+    /// 浮层是应用自有窗口：它持有焦点时主窗必然失焦，仍必须能读列表并提交切站；
+    /// 其它辅助窗口（如设置）则一律拒绝。
+    #[test]
+    fn switcher_window_can_read_and_commit_bookstore_switches() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        let dir = std::env::temp_dir().join(format!(
+            "atreader-switcher-cmd-test-{}-{}",
+            std::process::id(),
+            TEST_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut context = mock_context(noop_assets());
+        context.config_mut().identifier = dir.to_string_lossy().into_owned();
+        let app = mock_builder().build(context).unwrap();
+        let _main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let switcher = tauri::WebviewWindowBuilder::new(
+            &app,
+            crate::bookstore_switcher_window::LABEL,
+            Default::default(),
+        )
+        .build()
+        .unwrap();
+
+        let list = get_bookstore_list(app.handle().clone(), switcher.clone()).unwrap();
+        assert_eq!(list.first().map(|item| item.id.as_str()), Some("local"));
+        assert!(switch_bookstore_by_index(app.handle().clone(), switcher, 0).is_ok());
+
+        let settings = tauri::WebviewWindowBuilder::new(&app, "settings", Default::default())
+            .build()
+            .unwrap();
+        assert!(switch_bookstore_by_index(app.handle().clone(), settings, 0).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

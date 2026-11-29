@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>切换书城</title>
+  <style>
+    :root {
+      --name-color: #a6aa9e;
+      --name-active-color: #ffffff;
+      --badge-bg: rgba(255, 255, 255, 0.14);
+      --badge-color: #e8eaed;
+      --active-bg: rgba(255, 255, 255, 0.18);
+      --current-ring: #60c38e;
+    }
+    html, body {
+      margin: 0; height: 100%; background: transparent; overflow: hidden;
+      font: 13px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      -webkit-user-select: none; user-select: none;
+    }
+    .panel {
+      position: absolute; inset: 12px; box-sizing: border-box;
+      display: flex; align-items: center; justify-content: center;
+      padding: 16px 18px; border-radius: 20px;
+      background: rgba(28, 30, 32, 0.92);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45), 0 4px 16px rgba(0, 0, 0, 0.30);
+      /* 单行排布、永不换行、不出现左右滚动条：靠收紧尺寸容纳全部书城 */
+      overflow: hidden;
+    }
+    .track {
+      display: flex; align-items: center; justify-content: center;
+      gap: 8px; width: 100%; height: 100%;
+      overflow: hidden;
+      padding: 6px; box-sizing: border-box;
+    }
+    .item {
+      /* 弹性宽度：书城多时自动收紧，永不横向滚动；上限保持旧版 96px 观感 */
+      flex: 1 1 0; min-width: 56px; max-width: 96px;
+      display: flex; flex-direction: column; align-items: center; gap: 6px;
+      padding: 8px 4px 6px; border: 1px solid transparent; border-radius: 12px;
+      color: var(--name-color); cursor: pointer; background: transparent;
+      transition: background .12s ease, transform .12s ease, color .12s ease;
+    }
+    .item.selected {
+      background: var(--active-bg);
+      color: var(--name-active-color);
+      transform: scale(1.05);
+    }
+    .icon-wrap { position: relative; width: 56px; height: 56px; }
+    .icon-wrap img {
+      display: block; width: 56px; height: 56px; border-radius: 16px;
+      object-fit: cover; background: #fff;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+    }
+    /* 当前站点：绿框标识（与旧版 wxrd-switcher-current 一致） */
+    .item.current .icon-wrap img {
+      outline: 2px solid var(--current-ring);
+      outline-offset: 1px;
+    }
+    .badge {
+      position: absolute; top: -5px; left: -5px; min-width: 16px; height: 16px;
+      padding: 0 4px; box-sizing: border-box; border-radius: 8px;
+      background: var(--badge-bg); color: var(--badge-color);
+      font-size: 10px; line-height: 16px; font-weight: 600; text-align: center;
+    }
+    .name {
+      max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font-size: 12px;
+    }
+    .empty { color: #9aa0a6; }
+  </style>
+</head>
+<body>
+  <div class="panel" id="panel"><span class="empty">正在读取书城…</span></div>
+  <script>
+    // 应用自有窗口：与站点页面完全隔离。选中态与提交都在本窗口完成；
+    // ⌘/Ctrl+L 弹出、连按前进、松修饰键提交；TV 长按轮播由壳层事件驱动。
+    const invoke = window.__TAURI__?.core?.invoke;
+    const listen = window.__TAURI__?.event?.listen;
+    const panel = document.getElementById('panel');
+    let items = [];
+    let selected = 0;
+    /** Esc/点击面板外取消后，松修饰键不得再提交（与旧版「取消即作废」一致）。 */
+    let cancelled = false;
+
+    const render = () => {
+      panel.replaceChildren();
+      if (!items.length) {
+        const empty = document.createElement('span');
+        empty.className = 'empty';
+        empty.textContent = '没有可用的书城';
+        panel.append(empty);
+        return;
+      }
+      const track = document.createElement('div');
+      track.className = 'track';
+      items.forEach((item, index) => {
+        const node = document.createElement('div');
+        node.className = 'item'
+          + (index === selected ? ' selected' : '')
+          + (item.current ? ' current' : '');
+        const wrap = document.createElement('div');
+        wrap.className = 'icon-wrap';
+        if (item.icon) {
+          const img = document.createElement('img');
+          img.src = item.icon;
+          img.alt = '';
+          wrap.append(img);
+        }
+        const badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.textContent = String(item.index);
+        wrap.append(badge);
+        const name = document.createElement('span');
+        name.className = 'name';
+        name.textContent = item.name;
+        node.append(wrap, name);
+        node.addEventListener('click', () => commit(index));
+        track.append(node);
+      });
+      panel.append(track);
+    };
+
+    const advance = () => {
+      cancelled = false;
+      if (items.length) {
+        selected = (selected + 1) % items.length;
+        render();
+      }
+    };
+
+    /** 打开并定位：advance=true 高亮「当前站的下一个」，否则停在当前站。 */
+    const open = async (shouldAdvance) => {
+      if (!invoke) return;
+      try {
+        const list = await invoke('get_bookstore_list');
+        items = Array.isArray(list) ? list : [];
+      } catch {
+        items = [];
+      }
+      cancelled = false;
+      const current = items.findIndex(item => item.current);
+      selected = shouldAdvance && items.length
+        ? (current >= 0 ? (current + 1) % items.length : 0)
+        : (current >= 0 ? current : 0);
+      render();
+    };
+
+    const commit = (index) => {
+      if (cancelled) { cancelled = false; return; }
+      const target = items[index];
+      if (!target || !invoke) return;
+      // 切站与收起由壳层完成（switch_bookstore_by_index 内部收起浮层）。
+      void invoke('switch_bookstore_by_index', { index: target.index }).catch(() => {});
+    };
+
+    const cancel = () => {
+      cancelled = true;
+      void window.__TAURI__?.window?.getCurrentWindow?.().hide();
+    };
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        cancel();
+        return;
+      }
+      // 按住 Cmd/Ctrl 连按 L：前进一格（OS 自动重复忽略）
+      const isL = event.key?.toLowerCase() === 'l' || event.code === 'KeyL';
+      if (isL && (event.metaKey || event.ctrlKey) && !event.repeat) {
+        event.preventDefault();
+        advance();
+        return;
+      }
+      if (!items.length) return;
+      if (event.key === 'ArrowRight' || event.key === 'Tab') {
+        event.preventDefault();
+        advance();
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        selected = (selected - 1 + items.length) % items.length;
+        render();
+      } else if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        commit(selected);
+      }
+    });
+
+    // 松开修饰键（Cmd/Ctrl 全松）即提交高亮。只认修饰键自身的 keyup：
+    // 方向键/Tab 浏览、回车提交后的 keyup 都不得再触发一次切站。
+    document.addEventListener('keyup', (event) => {
+      if (event.metaKey || event.ctrlKey) return;
+      if (event.key !== 'Meta' && event.key !== 'Control') return;
+      commit(selected);
+    });
+
+    // 点击面板外：仅收起
+    document.addEventListener('pointerdown', (event) => {
+      const target = event.target;
+      if (target && target.closest && target.closest('.panel')) return;
+      cancel();
+    });
+
+    listen?.('bookstore-switcher:show', (event) => {
+      void open(event.payload?.advance === true);
+    });
+    listen?.('bookstore-switcher:advance', () => advance());
+    listen?.('bookstore-switcher:commit', () => commit(selected));
+  </script>
+</body>
+</html>

@@ -376,7 +376,7 @@ macOS 上小米遥控器的音量键、返回键、语音键不可用，是 macO
 
 本地阅读页（`atreader://…/local-reader`）运行**完整的 AppRuntime('local') Manager 栈**，其中 RemoteManager 与 local-reader 自己的遥控监听**同时订阅** `remote-hid-button`——同一按键事件有两个潜在执行者。这不是缺陷而是刻意复用（设置/菜单/缩放/书城切换全走共享栈），但接线时必须意识到双链存在。
 
-- **分工边界（现行规则）**：本地页遥控按钮语义归 `src/local-reader/index.ts` 的 `handleRemoteButtonHold`（菜单/音量/返回/主页/电源）；RemoteManager 的 `handleRemoteHidButton` 入口与菜单信号入口（`handleRemoteMenuSignal`/`Release`）均以 `siteId === 'local'` 守卫整页让路。TV 键由 `BookstoreSwitcherManager` 独立订阅，不受守卫影响。
+- **分工边界（现行规则）**：本地页遥控按钮语义归 `src/local-reader/index.ts` 的 `handleRemoteButtonHold`（菜单/音量/返回/主页/电源）；RemoteManager 的 `handleRemoteHidButton` 入口与菜单信号入口（`handleRemoteMenuSignal`/`Release`）均以 `siteId === 'local'` 守卫整页让路。TV 键的**长按判定在壳层**（`bookstore_switcher_window::handle_tv_phase`，长按直接唤起应用自有的书城浮层窗口）；只有**短按**会转成事件交给 `BookstoreSwitcherManager` 切下一站，不受该守卫影响。
 - **RemoteManager 不能在本地页裁掉**：菜单「上一页/下一页/上一章/下一章」经 MenuManager 发 `READER_COMMAND`，由 RemoteManager 执行 `performPageTurn`/`navigateChapter`，再经 LocalSiteRuntime 桥接到本地阅读器——删了它本地菜单翻页全失灵。
 - **事故指纹（2026-11-07）**：返回/主页短按设置被翻转两次（页面变宽又变窄、导航栏收起又展开）；电源短按 `toggle_stealth` 两次等于失效；音量键两条链各调一次 nextPage，同一 tick 内都算出同一目标页，视觉合并成一次——**侥幸掩盖了双链**，让人误判只有部分按键出问题。
 - **排查提示**：RemoteManager 的动作日志走 `log.info`（console-only，不落盘），`艾特阅读.log` 只会看到 local-reader 的动作（`key_event`/`system_action`/`remote_action`）。「日志里每键只有一次动作、设置却翻了两次」就是 Manager 栈里存在第二个执行者的指纹。

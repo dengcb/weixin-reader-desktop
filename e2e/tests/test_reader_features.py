@@ -374,7 +374,7 @@ def test_plugin_manager():
         assert page.evaluate("calls.filter(([n])=>n==='update_plugin').map(([,a])=>a.pluginId)") == ['weread','other','weread']
         page.emulate_media(color_scheme="light")
         page.get_by_role("button", name="检查更新", exact=True).click()
-        expect(page.locator("#pluginUpdateStatus")).to_contain_text("已收录的插件均为最新版本")
+        expect(page.locator("#pluginUpdateStatus")).to_contain_text("全部为最新版")
         expect(page.locator("#pluginUpdateStatus")).to_have_text("", timeout=6000)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         browser.close()

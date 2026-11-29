@@ -85,7 +85,7 @@
     <main class="content"><div class="content-inner">
       <section class="page active" id="page-general" data-title="通用"><div class="page-head"><div><div class="eyebrow">Preference 01</div><h1>通用</h1><p class="page-intro">设置应用启动后的打开方式。</p></div><div class="save-status" id="saveStatus" aria-live="polite"></div></div>
         <div class="group"><h2 class="group-title">启动与恢复</h2><div class="settings-card">
-          <div class="setting-row" data-search="默认页面 首页 书架 启动 切换书店 回退 主页键 长按 退出"><div class="setting-copy"><div class="setting-label">默认页面</div><div class="setting-desc">长按主页键退出阅读，或启动/切换书店无阅读记忆时，回到书城首页还是书架。</div></div><select id="defaultPage" class="setting-control" aria-label="默认页面"><option value="home">首页</option><option value="shelf">书架</option></select></div>
+          <div class="setting-row" data-search="默认页面 首页 书架 启动 切换书店 回退 主页键 长按 退出"><div class="setting-copy"><div class="setting-label">默认页面</div><div class="setting-desc">长按主页键、或启动/切换书店时的落点。</div></div><select id="defaultPage" class="setting-control" aria-label="默认页面"><option value="home">首页</option><option value="shelf">书架</option></select></div>
           <div class="setting-row" data-search="记住上次阅读来源 启动 来源 在线 本地"><div class="setting-copy"><div class="setting-label">记住上次阅读来源</div><div class="setting-desc">下次启动回到上次使用的在线来源或本地图书；来源不可用时回到本地书库。</div></div><label class="toggle setting-control"><input id="rememberSite" type="checkbox" data-global="rememberSite" aria-label="记住上次阅读来源"><span class="toggle-track"><span class="toggle-thumb"></span></span></label></div>
           <div class="setting-row" data-search="记录并恢复阅读位置 进度 恢复 位置"><div class="setting-copy"><div class="setting-label">记录并恢复阅读位置</div><div class="setting-desc">由艾特阅读记录位置并尝试恢复；关闭后不清除已有记录，也不影响网站自己的进度同步。</div></div><label class="toggle setting-control"><input id="lastPage" type="checkbox" data-global="lastPage" aria-label="记录并恢复阅读位置"><span class="toggle-track"><span class="toggle-thumb"></span></span></label></div>
         </div></div>
@@ -98,7 +98,7 @@
           <div class="setting-row" data-search="沉浸式标题栏 标题栏 隐藏 导航栏 窗口 最大化 阅读区域"><div class="setting-copy"><div class="setting-label">沉浸式标题栏</div><div class="setting-desc">隐藏导航栏时一并隐藏窗口标题栏，最大化阅读区域。</div></div><label class="toggle setting-control"><input id="immersiveTitleBar" type="checkbox" data-global="immersiveTitleBar" aria-label="沉浸式标题栏"><span class="toggle-track"><span class="toggle-thumb"></span></span></label></div>
           <div class="setting-row" data-search="显示阅读比例 进度 百分比 全书 标题行"><div class="setting-copy"><div class="setting-label">显示阅读比例</div><div class="setting-desc">在阅读页标题行右端显示全书的大概进度百分比。</div></div><label class="toggle setting-control"><input id="showReadingPercent" type="checkbox" data-global="showReadingPercent" aria-label="显示阅读比例"><span class="toggle-track"><span class="toggle-thumb"></span></span></label></div>
           <div class="setting-row" data-search="启用阅读快捷键 遥控器 快捷键 键盘"><div class="setting-copy"><div class="setting-label">启用阅读快捷键与遥控器</div><div class="setting-desc">控制正文单键翻页与遥控按键；不影响应用菜单快捷键。</div></div><label class="toggle setting-control"><input id="enableRemoteController" type="checkbox" data-global="enableRemoteController" aria-label="启用阅读快捷键与遥控器"><span class="toggle-track"><span class="toggle-thumb"></span></span></label></div>
-          <div class="setting-row" data-search="语音翻页 语音 说话 麦克风 翻页词"><div class="setting-copy"><div class="setting-label">语音翻页</div><div class="setting-desc" id="voicePageTurnDesc">说「翻页」即翻页，仅阅读页生效，本机识别不上传；遥控器语音键仅二代（小米蓝牙遥控器 2 / 2 Pro）可用。</div></div><label class="toggle setting-control"><input id="voicePageTurn" type="checkbox" data-global="voicePageTurn" aria-label="语音翻页"><span class="toggle-track"><span class="toggle-thumb"></span></span></label></div>
+          <div class="setting-row" data-search="语音翻页 语音 说话 麦克风 翻页词"><div class="setting-copy"><div class="setting-label">语音翻页</div><div class="setting-desc" id="voicePageTurnDesc">说「翻页」即翻页，本机识别不上传；语音键仅二代遥控器可用。</div></div><label class="toggle setting-control"><input id="voicePageTurn" type="checkbox" data-global="voicePageTurn" aria-label="语音翻页"><span class="toggle-track"><span class="toggle-thumb"></span></span></label></div>
           <div class="setting-row" data-search="翻页词 语音 说话 口令 自定义"><div class="setting-copy"><div class="setting-label">翻页词</div><div class="setting-desc">识别到该词立即翻页，2 秒内只触发一次；留空使用「翻页」。</div></div><input id="voicePageTurnPhrase" type="text" class="setting-control" style="width:9em;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit" data-global="voicePageTurnPhrase" aria-label="翻页词" placeholder="翻页"></div></div></div>
         <div class="group"><h2 class="group-title">快捷键参考</h2><p class="group-intro" data-search="快捷键参考 Cmd Ctrl 页面缩放 工具栏 导航栏 变宽 宽屏 书城 书店 书城列表 显示书城列表 内存占用 快速隐藏 摸鱼 全屏 菜单栏 打开本地图书">macOS 使用 Command，Windows/Linux 使用 Ctrl；正文单键由当前阅读来源决定。</p><div class="settings-card"><div class="shortcut-grid"><div class="shortcut-col"><span class="shortcut-group">页面与导航</span><span>显示书城列表</span><kbd>⌘/Ctrl+L</kbd><span>切换在线书城</span><kbd>⌘/Ctrl+1~7</kbd><span>打开本地图书</span><kbd>⌘/Ctrl+Shift+O</kbd><span>翻页</span><kbd>← → 空格</kbd><span>切换章节</span><kbd>↑ ↓</kbd><span>自动翻页</span><kbd>⌘/Ctrl+I</kbd><span>重新加载</span><kbd>⌘/Ctrl+R</kbd><span>后退 / 前进</span><kbd>⌘/Ctrl+[ / ]</kbd><span>打开设置</span><kbd>⌘/Ctrl+,</kbd></div><div class="shortcut-col"><span class="shortcut-group">阅读视图</span><span>阅读区域变宽</span><kbd>⌘/Ctrl+9</kbd><span>隐藏阅读工具栏</span><kbd>⌘/Ctrl+O</kbd><span>隐藏顶部导航栏</span><kbd>⌘/Ctrl+P</kbd><span>页面缩放</span><kbd>⌘/Ctrl+0 / + / −</kbd><span class="shortcut-group">窗口与隐私</span><span>切换全屏</span><kbd>F11 / Ctrl+⌘F</kbd><span>隐藏菜单栏</span><kbd>Ctrl+H（Win）</kbd><span>快速隐藏</span><kbd>⌘/Ctrl+`</kbd><span>内存占用</span><kbd>⌘/Ctrl+8</kbd></div></div></div><div class="inline-note">菜单中的动作会根据当前页面能力启用；禁用项不会绕过权限执行。</div></div>
       </section>
@@ -148,7 +148,7 @@
         <p class="inline-note" data-search="输入监控 权限 macOS 授权 隐私 Windows 平台">macOS 需在「输入监控」中授权；音量键不调整系统音量需在「辅助功能」中授权。音量 / 返回 / 电源键仅 macOS 可用。遥控器语音翻页当前仅 macOS 实现（Windows 代码骨架已备，等待真机 PR 接线），支持二代（小米蓝牙遥控器 2 / 2 Pro），一代无蓝牙麦克风通道。</p>
         </div>
       </section>
-      <section class="page" id="page-content" data-title="内容与扩展"><div class="page-head"><div><h1>内容与扩展</h1><p class="page-intro">管理在线阅读来源、查看本地图书格式支持，以及安装扩展。</p></div><div class="save-status" aria-live="polite"></div></div>
+      <section class="page" id="page-content" data-title="内容与扩展"><div class="page-head"><div><div class="eyebrow">Manage 01</div><h1>内容与扩展</h1><p class="page-intro">管理在线阅读来源、查看本地图书格式支持，以及安装扩展。</p></div><div class="save-status" aria-live="polite"></div></div>
         <div class="toolbar" data-search="获取插件 安装插件 从文件安装 扩展"><button id="getPluginsBtn" class="button primary">获取插件</button><button id="installPluginBtn" class="button">从文件安装…</button></div>
         <div class="group"><div class="group-head"><h2 class="group-title">已安装的在线来源</h2><div class="plugin-update-head"><button id="checkPluginUpdatesBtn" class="button" type="button" hidden>检查更新</button><button id="updateAllPluginsBtn" class="button" hidden></button><span id="pluginUpdateStatus" class="update-state" aria-live="polite"></span></div></div><div id="pluginList" class="settings-card"><div class="empty">正在读取已安装来源…</div></div></div>
         <div class="group"><h2 class="group-title">格式支持</h2><div class="format-grid"><div class="format-tile"><strong>TXT</strong><span>内置 · 本地连续阅读</span></div><div class="format-tile"><strong>EPUB</strong><span>内置 · Foliate 排版引擎</span></div><div class="format-tile"><strong>MOBI / AZW3</strong><span>内置 · 无 DRM · Foliate 排版引擎</span></div><div class="format-tile"><strong>PDF</strong><span>内置 · 文字版提取 · 扫描版不支持</span></div></div><div class="inline-note">格式支持以当前版本实际解码和渲染能力为准。原始文件不会因清理记录被删除。</div></div>
@@ -473,13 +473,13 @@
           const count = list.filter((item) => item.hasUpdate).length;
           setPluginUpdateStatus(
             count
-              ? '发现 ' + count + ' 个更新'
+              ? count + ' 个可更新'
               : list.length
-                ? '已收录的插件均为最新版本'
-                : '更新目录尚未收录已安装的插件',
+                ? '全部为最新版'
+                : '目录未收录',
           );
         } catch {
-          setPluginUpdateStatus('检查失败，请重试', 'error');
+          setPluginUpdateStatus('检查失败', 'error');
         } finally {
           pluginBusy = false;
           renderPlugins();
@@ -492,7 +492,7 @@
         const failures = [];
         try {
           for (const [index, plugin] of plugins.entries()) {
-            setPluginUpdateStatus('正在更新 ' + plugin.name + '（' + (index + 1) + '/' + plugins.length + '）', 'pending');
+            setPluginUpdateStatus('更新中 ' + plugin.name + '（' + (index + 1) + '/' + plugins.length + '）', 'pending');
             try {
               await invoke('update_plugin', { pluginId: plugin.id });
               pluginUpdates.delete(plugin.id);
@@ -504,7 +504,7 @@
           }
           await refreshPlugins();
           setPluginUpdateStatus(
-            failures.length ? failures.join('、') + ' 更新失败，可逐项重试' : '插件已更新',
+            failures.length ? failures.join('、') + ' 更新失败' : '已更新',
             failures.length ? 'error' : 'success',
           );
         } finally {
@@ -515,7 +515,7 @@
       document
         .getElementById('getPluginsBtn')
         .addEventListener('click', () =>
-          invoke('open_plugin_catalog').catch(() => setPluginUpdateStatus('无法打开官网，请重试', 'error')),
+          invoke('open_plugin_catalog').catch(() => setPluginUpdateStatus('打开官网失败', 'error')),
         );
       document.getElementById('checkPluginUpdatesBtn').addEventListener('click', checkPluginUpdates);
       document

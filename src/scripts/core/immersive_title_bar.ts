@@ -1,9 +1,8 @@
 /**
- * 沉浸标题栏（全局开关 immersiveTitleBar，跟随当前站点 hideNavbar）。
+ * 沉浸标题栏的 Windows 碰顶悬浮控件（页面内 UI）。
  *
- * 有效态纯判定：immersiveTitleBar && hideNavbar && 阅读页——与 hideNavbar
- * 的 CSS 仅在阅读页生效（StyleManager.applyStyles 的 isReader 门禁）精确
- * 对齐，首页/书架不隐藏标题栏。
+ * 有效态判定与窗口装饰**全在壳层**（Rust `commands::immersive_hidden_for_url`），
+ * 本模块不判定、不设置窗口样式，只按壳层广播建/拆控件。
  *
  * 平台分工：
  * - macOS：Rust set_title_bar_style(Overlay) 原生承接，内容顶到窗口上沿、
@@ -18,13 +17,6 @@ import { attachEventToSameOriginIframes } from './iframe_keyboard';
 import { isEdgeHit } from './fullscreen_exit_button';
 import { invoke, listen } from './tauri';
 import { log } from './logger';
-
-/** 纯判定：沉浸标题栏当前是否应隐藏（独立可测单元）。 */
-export const computeImmersiveHidden = (
-  immersiveTitleBar: boolean | undefined,
-  hideNavbar: boolean | undefined,
-  isReader: boolean,
-): boolean => immersiveTitleBar === true && hideNavbar === true && isReader;
 
 export const TITLE_BAR_ID = 'wxrd-immersive-titlebar';
 /** 碰顶后控件驻留时长，与退出全屏按钮同语义。 */

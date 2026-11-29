@@ -167,31 +167,42 @@ fn reader_path_matches(path: &str, pattern: &str) -> bool {
     }
 }
 
-/// 原生端对阅读页的最小权威判定。前端可报告更细能力，但不能把首页或未知域名
-/// 自行升级成阅读上下文。
-pub fn is_reader_url<R: Runtime>(app: &AppHandle<R>, url: &tauri::Url) -> bool {
+/// 当前 URL 命中的阅读站点 id（本地阅读页记作 "local"）；非阅读页返回 None。
+/// 供原生层在导航起始判定阅读上下文（首绘前预置沉浸标题栏等）。
+pub fn reader_site_id_for_url<R: Runtime>(app: &AppHandle<R>, url: &tauri::Url) -> Option<String> {
     if url.scheme() == "atreader" || url.host_str() == Some("atreader.localhost") {
-        return url.path() == "/local-reader";
+        return (url.path() == "/local-reader").then(|| "local".to_string());
     }
-    let Some(host) = url.host_str() else {
-        return false;
-    };
+    let host = url.host_str()?;
     plugin_manager::get_installed_plugins(app)
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|plugin| plugin.site)
-        .any(|site| {
-            let domain_matches = match site.domain {
-                serde_json::Value::String(domain) => host_matches_domain(host, &domain),
-                serde_json::Value::Array(domains) => domains.iter().any(|domain| {
-                    domain
-                        .as_str()
-                        .is_some_and(|domain| host_matches_domain(host, domain))
-                }),
-                _ => false,
-            };
-            domain_matches && reader_path_matches(url.path(), &site.reader_pattern)
+        .find(|plugin| {
+            plugin_matches_host(plugin, host)
+                && plugin.site.as_ref().is_some_and(|site| {
+                    reader_path_matches(url.path(), &site.reader_pattern)
+                })
         })
+        .map(|plugin| plugin.id)
+}
+
+fn plugin_matches_host(plugin: &plugin_manager::PluginInfo, host: &str) -> bool {
+    let Some(site) = plugin.site.as_ref() else {
+        return false;
+    };
+    match &site.domain {
+        serde_json::Value::String(domain) => host_matches_domain(host, domain),
+        serde_json::Value::Array(domains) => domains
+            .iter()
+            .any(|domain| domain.as_str().is_some_and(|domain| host_matches_domain(host, domain))),
+        _ => false,
+    }
+}
+
+/// 原生端对阅读页的最小权威判定。前端可报告更细能力，但不能把首页或未知域名
+/// 自行升级成阅读上下文。
+pub fn is_reader_url<R: Runtime>(app: &AppHandle<R>, url: &tauri::Url) -> bool {
+    reader_site_id_for_url(app, url).is_some()
 }
 
 pub fn reader_action_supported<R: Runtime>(

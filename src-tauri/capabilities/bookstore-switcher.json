@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "bookstore-switcher",
+  "description": "App-owned bookstore switcher overlay window, isolated from site pages",
+  "local": true,
+  "windows": ["bookstore-switcher"],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:window:allow-hide",
+    "allow-get-bookstore-list",
+    "allow-switch-bookstore-by-index"
+  ]
+}

@@ -51,8 +51,11 @@ describe('Tauri application contracts', () => {
     const source = await readText('src-tauri/src/lib.rs');
 
     expect(source).toContain('tauri_plugin_window_state::Builder::default()');
-    // 设置窗口尺寸由 menu.rs 的 inner_size 唯一决定，排除在持久化之外
-    expect(source).toContain('.with_denylist(&["settings", "startup"])');
+    // 设置窗口尺寸由 menu.rs 的 inner_size 唯一决定；应用自有的浮层/过场窗口
+    // 几何每次按主窗算出——都排除在持久化之外
+    expect(source).toContain('"settings",');
+    expect(source).toContain('"startup",');
+    expect(source).toContain('bookstore_switcher_window::LABEL,');
     expect(source).not.toContain('tauri_plugin_window_state::StateFlags::VISIBLE');
     expect(source).toContain('.max_file_size(2 * 1024 * 1024)');
     expect(source).toContain('RotationStrategy::KeepSome(2)');
@@ -261,6 +264,134 @@ describe('Tauri application contracts', () => {
     expect(() => new Function(settingsScript!)).not.toThrow();
   });
 
+  it('keeps immersive title bar and the bookstore switcher out of page control', async () => {
+    const [commands, lib, menu, mainCapability, switcherCapability, overlay] = await Promise.all([
+      readText('src-tauri/src/commands.rs'),
+      readText('src-tauri/src/lib.rs'),
+      readText('src-tauri/src/menu.rs'),
+      readJson<{ permissions: string[] }>('src-tauri/capabilities/main-runtime.json'),
+      readJson<{ windows: string[] }>('src-tauri/capabilities/bookstore-switcher.json'),
+      readText('src/scripts/local_page_overlay.ts'),
+    ]);
+
+    // 沉浸标题栏：不再是 IPC 命令，页面既无权限也无调用点；壳层唯一裁决。
+    expect(commands).toContain('pub fn set_immersive_title_bar');
+    expect(commands).not.toContain('#[tauri::command]\npub fn set_immersive_title_bar');
+    expect(lib).not.toContain('commands::set_immersive_title_bar,');
+    expect(mainCapability.permissions.join(' ')).not.toContain('set-immersive-title-bar');
+    expect(commands).toContain('pub fn sync_immersive_title_bar');
+
+    // 书城浮层：原生 ⌘/Ctrl+L 唤起应用自有窗口，页面不再渲染/控制它。
+    expect(menu).toContain('Some("CmdOrCtrl+L")');
+    expect(menu).toContain('"show_bookstore_switcher"');
+    expect(switcherCapability.windows).toEqual(['bookstore-switcher']);
+    expect(overlay).not.toContain('BookstoreSwitcherController');
+
+    // 页面连「请求唤起」都做不到：无权限、无调用；TV 长按判定在壳层。
+    const [manager, switcherWindow, hid] = await Promise.all([
+      readText('src/scripts/managers/bookstore_switcher_manager.ts'),
+      readText('src-tauri/src/bookstore_switcher_window.rs'),
+      readText('src-tauri/src/remote_hid.rs'),
+    ]);
+    expect(mainCapability.permissions.join(' ')).not.toContain('show-bookstore-switcher');
+    expect(overlay).not.toContain('show_bookstore_switcher');
+    expect(manager).not.toContain('show_bookstore_switcher');
+    expect(switcherWindow).toContain('pub fn handle_tv_phase');
+    expect(hid).toContain('bookstore_switcher_window::handle_tv_phase');
+    // 浮层显隐只由壳层/浮层自身决定：页面切站不得顺带收起它。
+    expect(commands).toContain('if from_switcher {\n            crate::bookstore_switcher_window::hide');
+
+    // ⌘/Ctrl+L 语义：显示意图在页面就绪后补发；可见时再按 ⌘L 前进一格
+    // （菜单项永不禁用，页面任何隐藏路径都不会卡住快捷键）。
+    expect(switcherWindow).toContain('PENDING_SHOW');
+    expect(switcherWindow).toContain('bookstore-switcher:show');
+    expect(switcherWindow).toContain('bookstore-switcher:advance');
+    expect(switcherWindow).toContain('bookstore-switcher:commit');
+    expect(switcherWindow).not.toContain('set_menu_enabled_by_id');
+    expect(switcherWindow).toContain('emit_to(LABEL, ADVANCE_EVENT, ())');
+    const switcherPage = await readText('src/windows/bookstore-switcher.html');
+    expect(switcherPage).toContain('--current-ring');
+    expect(switcherPage).toContain('.item.current .icon-wrap img');
+    expect(switcherPage).toContain("listen?.('bookstore-switcher:commit'");
+
+    // 切站过场：壳层 eval 注入**内容层**——原生标题栏/红绿灯/窗口圆角天然画在
+    // 它上面（独立窗口永远压在 chrome 之上，会盖出方角矩形并挡住系统按钮）。
+    // 时机与显隐全归壳层，页面没有唤起/收起它的命令。
+    const mask = await readText('src-tauri/src/site_switch_mask.rs');
+    expect(mask).toContain('window.__ATREADER_VEIL__.show(');
+    expect(mask).toContain('win.eval(HIDE_JS)');
+    expect(mask).toContain('pub fn compensate_veil_zoom');
+    expect(lib).toContain('site_switch_mask::compensate_veil_zoom(window.app_handle())');
+    // 导航前 disarm 旧页：受限书页会在 unload/失焦时自我跳转取消我们的导航。
+    expect(mask).toContain('DISARM_JS');
+    expect(mask).toContain('stopImmediatePropagation');
+    expect(mask).toContain('REARM_JS');
+    // 重发不得在 didCommitNavigation 回调里同步发起（WebKit 会吞掉）。
+    expect(menu).toContain('app.run_on_main_thread(move || {');
+    // 劫持页一提交就重铺过场 + disarm：用户全程只见过场，不见空白页。
+    expect(mask).toContain('pub fn reassert');
+    expect(menu).toContain('crate::site_switch_mask::reassert(app)');
+    expect(mask).not.toContain('WebviewWindowBuilder');
+    expect(menu).toContain('crate::site_switch_mask::show(app, veil_scale)');
+    // 预铺层按**旧站点**缩放抵消：必须在改写 lastSiteId 之前定格。
+    expect(menu.indexOf('scale_for_site(app, &current)'))
+      .toBeLessThan(menu.indexOf('"global.lastSiteId", serde_json::json!(site_id)'));
+    expect(lib).toContain('site_switch_mask::hide(window.app_handle())');
+    const injectEntry = await readText('src/scripts/inject.ts');
+    expect(injectEntry).toContain('__ATREADER_VEIL__');
+    expect(injectEntry).toContain('persistent: true');
+    // 挂点必须在协议守卫之前：本地页切到在线站同样要即时预铺。
+    expect(injectEntry.indexOf('__ATREADER_VEIL__'))
+      .toBeLessThan(injectEntry.indexOf('async function main'));
+    // 过场内容不受站点缩放影响（pageZoom 反向抵消），恒按 100% 呈现。
+    const veil = await readText('src/scripts/core/site_switch_loading.ts');
+    expect(veil).toContain('content.style.zoom');
+    expect(veil).toContain('dismissPersistentSiteSwitchLoading');
+    // 切本地不铺过场：本地页面加载极快，过场只会一闪而过。
+    const switchToLocal = menu.slice(
+      menu.indexOf('pub fn switch_to_local'),
+      menu.indexOf('// Re-export monitor'),
+    );
+    expect(switchToLocal).not.toContain('site_switch_mask::show');
+    expect(overlay).not.toContain('showSiteSwitchLoading');
+    const managerText = await readText('src/scripts/managers/bookstore_switcher_manager.ts');
+    expect(managerText).not.toContain('showSiteSwitchLoading');
+    // 本地阅读器加载层默认隐藏 + 宽限浮现：快开不闪，慢开/失败仍有反馈。
+    const bootstrap = await readText('src/local-reader/bootstrap.ts');
+    expect(bootstrap).toContain('LOADING_REVEAL_GRACE_MS');
+    expect(bootstrap).toContain('__ATREADER_LOADING_REVEAL__');
+    const readerPage = await readText('src/windows/local-reader.html');
+    expect(readerPage).toContain('class="loading-layer hidden"');
+
+    // 过场失败收口：macOS 导航失败不发 Finished，靠 loading KVO 落定（无计时器）。
+    expect(mask).toContain('pub fn install_load_settled_hook');
+    expect(mask).toContain('addObserver: observer');
+    expect(lib).toContain('site_switch_mask::install_load_settled_hook(app.handle())');
+    // 观察者必须在 WKWebView 释放前摘除，否则退出时抛「仍有 KVO 观察者」异常。
+    expect(mask).toContain('pub fn remove_load_settled_hook');
+    expect(mask).toContain('removeObserver: observer');
+    expect(lib).toContain('site_switch_mask::remove_load_settled_hook()');
+
+    // 应用自有浮层窗口不得进 window-state 持久化：几何每次由代码算出。
+    const denylist = lib.slice(lib.indexOf('.with_denylist('), lib.indexOf('.build(),', lib.indexOf('.with_denylist(')));
+    expect(denylist).toContain('bookstore_switcher_window::LABEL');
+
+    // 浮层收起只有一套权威：失焦走 dismiss（不抢焦点），提交走 hide（交还主窗）。
+    expect(lib).toContain('bookstore_switcher_window::dismiss(app_handle)');
+    expect(switcherWindow).toContain('pub fn dismiss');
+
+    // 松修饰键才提交：方向键/回车的 keyup 不得再切一次站。
+    expect(switcherPage).toContain("event.key !== 'Meta' && event.key !== 'Control'");
+
+    // Windows 碰顶控件的初始态握手：只读查询壳层权威态，页面不自行判定。
+    expect(commands).toContain('pub fn get_immersive_title_bar');
+    expect(lib).toContain('commands::get_immersive_title_bar,');
+    expect(mainCapability.permissions).toContain('allow-get-immersive-title-bar');
+    const titleBar = await readText('src/scripts/managers/title_bar_manager.ts');
+    expect(titleBar).toContain("invoke<boolean>('get_immersive_title_bar')");
+    expect(titleBar).not.toContain('computeImmersiveHidden');
+  });
+
   it('keeps menu actions stable, nested and bounded across native and web runtimes', async () => {
     const [menu, model, commands, inject, localReader, voiceTurner] = await Promise.all([
       readText('src-tauri/src/menu.rs'),
@@ -282,7 +413,8 @@ describe('Tauri application contracts', () => {
     expect(menu).toContain('.min_inner_size(760.0, 560.0)');
     expect(commands).toContain('for_each_menu_item');
     expect(commands).toContain('is_simulated_action');
-    expect(commands).toContain('window.label() != "main" || !crate::menu_model::is_main_window_focused()');
+    expect(commands).toContain('window.label() != "main" && !from_switcher');
+    expect(commands).toContain('!from_switcher && !crate::menu_model::is_main_window_focused()');
     const simulatedActions = model.match(/SIMULATED_ACTION_IDS:[\s\S]*?= &\[([\s\S]*?)\];/)?.[1];
     expect(simulatedActions).toBeDefined();
     expect(simulatedActions).not.toContain('"install_update_now"');
@@ -356,7 +488,7 @@ describe('Tauri application contracts', () => {
       'allow-switch-bookstore-by-index',
       'allow-get-bookstore-list',
       'allow-apply-site-zoom',
-      'allow-set-immersive-title-bar',
+      'allow-get-immersive-title-bar',
       'allow-ensure-font-cache',
       'allow-get-app-name',
       'allow-get-settings',

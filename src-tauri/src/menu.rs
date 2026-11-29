@@ -60,40 +60,91 @@ pub fn watch_fullscreen_exit<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// 深度优先找 WKWebView：切到 atreader:// 本地页后视图可能被包进容器层，
+/// 仅扫 contentView 直接子视图会漏掉，导致 firstResponder 设不上、快捷键失焦 beep。
+#[cfg(all(target_os = "macos", not(test)))]
+pub(crate) unsafe fn find_wkwebview(
+    view: *mut objc::runtime::Object,
+    wk_class: &objc::runtime::Class,
+) -> Option<*mut objc::runtime::Object> {
+    use objc::{msg_send, sel, sel_impl};
+    type Id = *mut objc::runtime::Object;
+    let is_wk: bool = msg_send![view, isKindOfClass: wk_class];
+    if is_wk {
+        return Some(view);
+    }
+    let subviews: Id = msg_send![view, subviews];
+    if subviews.is_null() {
+        return None;
+    }
+    let count: usize = msg_send![subviews, count];
+    for i in 0..count {
+        let child: Id = msg_send![subviews, objectAtIndex: i];
+        if let Some(found) = find_wkwebview(child, wk_class) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// 取窗口内的 WKWebView 指针（原生钩子用）。MockRuntime 的 ns_window 是假指针，
+/// 单测里一律返回 None，避免 objc 调用 SIGSEGV。
+#[cfg(target_os = "macos")]
+pub(crate) fn window_wkwebview<R: Runtime>(
+    win: &tauri::WebviewWindow<R>,
+) -> Option<*mut objc::runtime::Object> {
+    #[cfg(test)]
+    {
+        let _ = win;
+        None
+    }
+    #[cfg(not(test))]
+    {
+        use objc::{class, msg_send, sel, sel_impl};
+        type Id = *mut objc::runtime::Object;
+        let ns_window = win.ns_window().ok()? as Id;
+        if ns_window.is_null() {
+            return None;
+        }
+        unsafe {
+            let content_view: Id = msg_send![ns_window, contentView];
+            if content_view.is_null() {
+                return None;
+            }
+            find_wkwebview(content_view, class!(WKWebView))
+        }
+    }
+}
+
 /// 遍历 main 窗口 contentView 子视图找到 WKWebView，调 makeFirstResponder。
 /// 等价于 wry WebView::focus()（Tauri 2.11 未暴露）。
 #[cfg(target_os = "macos")]
 pub(crate) fn make_webview_first_responder<R: Runtime>(win: &tauri::WebviewWindow<R>) {
-    #![allow(non_camel_case_types)]
-    use objc::runtime::Object;
-    use objc::{class, msg_send, sel, sel_impl};
-    type id = *mut Object;
+    #[cfg(test)]
+    let _ = win;
+    #[cfg(not(test))]
+    {
+        use objc::runtime::Object;
+        use objc::{msg_send, sel, sel_impl};
+        type Id = *mut Object;
 
-    let Ok(ns_window_ptr) = win.ns_window() else {
-        return;
-    };
-    let ns_window = ns_window_ptr as id;
-    if ns_window.is_null() {
-        return;
-    }
-
-    unsafe {
-        let content_view: id = msg_send![ns_window, contentView];
-        if content_view.is_null() {
+        let Ok(ns_window_ptr) = win.ns_window() else {
+            return;
+        };
+        let ns_window = ns_window_ptr as Id;
+        if ns_window.is_null() {
             return;
         }
-        let subviews: id = msg_send![content_view, subviews];
-        if subviews.is_null() {
-            return;
-        }
-        let count: usize = msg_send![subviews, count];
-        let wk_class = class!(WKWebView);
-        for i in 0..count {
-            let view: id = msg_send![subviews, objectAtIndex: i];
-            let is_wk: bool = msg_send![view, isKindOfClass: wk_class];
-            if is_wk {
-                let _: () = msg_send![ns_window, makeFirstResponder: view];
+
+        unsafe {
+            // 只在主窗本就是 key window 时接管 firstResponder；否则（如设置窗在前台）
+            // 不抢焦点，交给 Focused 事件处理。
+            let is_key: bool = msg_send![ns_window, isKeyWindow];
+            if !is_key {
                 return;
+            }
+            if let Some(view) = window_wkwebview(win) {
+                let _: () = msg_send![ns_window, makeFirstResponder: view];
             }
         }
     }
@@ -385,11 +436,128 @@ fn current_site_id<R: Runtime>(handle: &tauri::AppHandle<R>) -> String {
         .to_string()
 }
 
+/// 切站权威状态：记录本次切站目标，用于在页面加载事件里校验落地页是否为目标站。
+/// 旧页面（如多看受限书籍页）可能在切站瞬间自我跳转到别处、覆盖我们的导航；
+/// 这里以「目标站」为权威，落地不是目标站就按事件重发导航（有限次，非计时器）。
+struct PendingSiteSwitch {
+    is_local: bool,
+    domains: Vec<String>,
+    target: String,
+    attempts: u8,
+}
+static PENDING_SITE_SWITCH: std::sync::Mutex<Option<PendingSiteSwitch>> =
+    std::sync::Mutex::new(None);
+const MAX_SWITCH_REISSUE: u8 = 3;
+
+fn site_domains<R: Runtime>(app: &tauri::AppHandle<R>, site_id: &str) -> Vec<String> {
+    crate::plugin_manager::get_installed_plugins(app)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|plugin| plugin.id == site_id)
+        .and_then(|plugin| plugin.site)
+        .map(|site| match site.domain {
+            serde_json::Value::String(domain) => vec![domain],
+            serde_json::Value::Array(domains) => domains
+                .iter()
+                .filter_map(|value| value.as_str().map(str::to_string))
+                .collect(),
+            _ => Vec::new(),
+        })
+        .unwrap_or_default()
+}
+
+fn note_site_switch<R: Runtime>(app: &tauri::AppHandle<R>, site_id: &str, target: &str) {
+    let is_local = site_id == "local";
+    let domains = if is_local { Vec::new() } else { site_domains(app, site_id) };
+    if let Ok(mut guard) = PENDING_SITE_SWITCH.lock() {
+        *guard = Some(PendingSiteSwitch {
+            is_local,
+            domains,
+            target: target.to_string(),
+            attempts: 0,
+        });
+    }
+}
+
+/// 是否仍有切站意图在博弈中（壳层落定钩子据此决定保持 disarm 还是恢复旧页）。
+pub fn site_switch_pending() -> bool {
+    PENDING_SITE_SWITCH
+        .lock()
+        .map(|guard| guard.is_some())
+        .unwrap_or(false)
+}
+
+/// 主窗每次文档开始加载（或导航落定但未提交）时调用：若存在切站目标而落地页
+/// 不属于目标站（被旧页劫持、或导航失败），立即以目标站为权威重发一次导航，
+/// 直到落地正确或用尽重试。返回 true 表示已重发，调用方不应再按这个错误 URL 做事。
+pub fn on_main_page_started<R: Runtime>(app: &tauri::AppHandle<R>, url: &tauri::Url) -> bool {
+    let Ok(mut guard) = PENDING_SITE_SWITCH.lock() else {
+        return false;
+    };
+    let Some(pending) = guard.as_ref() else {
+        return false;
+    };
+    let landed = if pending.is_local {
+        url.scheme() == "atreader" || url.host_str() == Some("atreader.localhost")
+    } else {
+        let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+        pending.domains.iter().any(|domain| {
+            let domain = domain.to_ascii_lowercase();
+            host == domain || host.ends_with(&format!(".{domain}"))
+        })
+    };
+    if landed || pending.attempts >= MAX_SWITCH_REISSUE {
+        let gave_up = !landed;
+        *guard = None;
+        drop(guard);
+        if gave_up {
+            crate::site_switch_mask::reveal_old_page(app);
+        }
+        return false;
+    }
+    let target = pending.target.clone();
+    let attempts = pending.attempts + 1;
+    if let Some(pending) = guard.as_mut() {
+        pending.attempts = attempts;
+    }
+    drop(guard);
+    log::warn!(
+        target: "bookstore",
+        "切站落地被劫持：landed={} target={} 第{}次重发",
+        url.as_str(),
+        target,
+        attempts
+    );
+    // 劫持页刚提交：重铺过场 + disarm 它，用户全程只见过场、它也无法再取消重发。
+    crate::site_switch_mask::reassert(app);
+    if let Some(win) = app.get_webview_window("main") {
+        if let Ok(target) = target.parse::<tauri::Url>() {
+            // 本函数跑在 didCommitNavigation 回调里：同步 loadRequest 会被
+            // WebKit 吞掉（实测重发后无任何加载事件）。排队到主循环下一轮再发。
+            let _ = app.run_on_main_thread(move || {
+                if let Some(win) = win.app_handle().get_webview_window("main") {
+                    match win.navigate(target) {
+                        Ok(()) => log::info!(target: "bookstore", "切站重发已提交"),
+                        Err(error) => {
+                            log::warn!(target: "bookstore", "切站重发失败：{error}");
+                        }
+                    }
+                }
+            });
+            return true;
+        }
+    }
+    false
+}
+
 /// 切换到指定站点（菜单点击和快捷键共用）
 /// 写 lastSiteId → 更新对勾 → 禁用阅读菜单 → 导航
 pub fn switch_to_site<R: Runtime>(app: &tauri::AppHandle<R>, site_id: &str) {
     let current = current_site_id(app);
     let is_same_site = site_id == current;
+    // 预铺过场活在**旧页面**里，必须按旧站点的缩放抵消；lastSiteId 一旦改写
+    // 就取不到了，故在写入前定格。
+    let veil_scale = crate::site_switch_mask::scale_for_site(app, &current);
 
     // Rust 端直接写入 lastSiteId
     let _ = crate::settings::update_setting(app, "global.lastSiteId", serde_json::json!(site_id));
@@ -437,11 +605,14 @@ pub fn switch_to_site<R: Runtime>(app: &tauri::AppHandle<R>, site_id: &str) {
         crate::sites::resolve_default_page_url(app, site_id)
     };
     if let Some(url) = target {
+        note_site_switch(app, site_id, &url);
         if let Some(win) = app.get_webview_window("main") {
             // 离开微信读书阅读页时窗口外观可能被 set_theme 钉住；跨站导航
             // 不会自动复位。先恢复系统跟随，避免新站点按泄漏的假主题首屏
             // 渲染（matchMedia 被劫持）后再闪烁修正。
             let _ = win.set_theme(None);
+            // 提交瞬间由壳层铺过场：最早可见，不依赖旧页面/新页面脚本。
+            crate::site_switch_mask::show(app, veil_scale);
             // 目标站缩放在导航前设好（zoom 是 webview 级属性）：新文档首帧
             // 即最终缩放，切换过场层不会在注入运行时中途 apply_site_zoom
             // 时被整体放大/缩小一次。注入层的 apply_site_zoom 随后幂等重设。
@@ -450,7 +621,10 @@ pub fn switch_to_site<R: Runtime>(app: &tauri::AppHandle<R>, site_id: &str) {
                 Ok(u) => {
                     let _ = win.navigate(u);
                 }
-                Err(e) => log::warn!(target: "bookstore", "Invalid URL '{}': {:?}", url, e),
+                Err(e) => {
+                    crate::site_switch_mask::hide(app);
+                    log::warn!(target: "bookstore", "Invalid URL '{}': {:?}", url, e);
+                }
             }
         }
     }
@@ -491,8 +665,10 @@ pub fn switch_to_local<R: Runtime>(app: &tauri::AppHandle<R>) {
         .and_then(|value| value.parse::<tauri::Url>().ok())
         .filter(|url| crate::local_books::is_local_reader_url(url))
         .unwrap_or_else(crate::local_shelf_page_url);
+    note_site_switch(app, "local", url.as_str());
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_theme(None);
+        // 本地页面加载极快，过场只会一闪而过，切本地不铺过场。
         crate::commands::apply_site_zoom(app.clone(), "local".to_string());
         let _ = win.navigate(url);
     }
@@ -895,6 +1071,7 @@ pub fn handle_menu_action<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<()
             open_settings_target(app, "general", None, None);
         }
         "settings_reading" => open_settings_target(app, "reading", Some("auto-flip"), None),
+        "show_bookstore_switcher" => crate::bookstore_switcher_window::toggle(app),
         "add_online_source" => {
             // 与「管理内容与扩展」区分：添加来源引导到官网插件 catalog，
             // 用默认浏览器打开，避免和上一层设置入口重复。
@@ -1077,16 +1254,33 @@ fn build_app_menu<R: Runtime>(
     )?;
     let go_sep = PredefinedMenuItem::separator(handle)?;
     let go_sep2 = PredefinedMenuItem::separator(handle)?;
+    // ⌘/Ctrl+L 由原生菜单快捷键捕获：即使站点 webview 丢了 firstResponder 也能唤起，
+    // 浮层是应用自有窗口，与站点页面隔离。
+    let show_switcher = MenuItem::with_id(
+        handle,
+        "show_bookstore_switcher",
+        "切换书城…",
+        true,
+        Some("CmdOrCtrl+L"),
+    )?;
     let go_items: Vec<&dyn tauri::menu::IsMenuItem<R>> = match sources.as_ref() {
         Some(sources) => vec![
             &back,
             &forward,
+            &show_switcher,
             &go_sep,
             sources,
             &go_sep2,
             &settings_content,
         ],
-        None => vec![&back, &forward, &go_sep, &go_sep2, &settings_content],
+        None => vec![
+            &back,
+            &forward,
+            &show_switcher,
+            &go_sep,
+            &go_sep2,
+            &settings_content,
+        ],
     };
     let go_menu = Submenu::with_id_and_items(handle, menu_id::GO, "前往", true, &go_items)?;
 
@@ -1408,6 +1602,7 @@ pub fn init<R: Runtime>(app: &mut App<R>) -> tauri::Result<()> {
             | "toggle_fullscreen"
             | "settings"
             | "settings_reading"
+            | "show_bookstore_switcher"
             | "add_online_source"
             | "settings_content"
             | "settings_data"

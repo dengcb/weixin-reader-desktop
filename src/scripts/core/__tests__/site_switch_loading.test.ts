@@ -5,6 +5,7 @@
 
 import { describe, it, expect, afterEach } from 'bun:test';
 import {
+  dismissPersistentSiteSwitchLoading,
   isRecentHomeNav,
   isSiteSwitchNavigation,
   isStartupWindow,
@@ -152,20 +153,6 @@ describe('showSiteSwitchLoading', () => {
     expect(root()).toBeNull();
   });
 
-  it('sticky（提交预铺）不安排 load/settle 收场，超过 settleMs 仍在', async () => {
-    showSiteSwitchLoading(document, { sticky: true, maxMs: 2000 });
-    // 越过默认 settleMs(320)：证明 sticky 没有安排 settle 收场
-    await new Promise(resolve => setTimeout(resolve, 400));
-    expect(root()).not.toBeNull();
-    expect(root()?.classList.contains('atreader-switch-loading-done')).toBe(false);
-  });
-
-  it('sticky 的 maxMs 兜底仍然生效（防同站短路/守卫拒绝后卡死）', async () => {
-    showSiteSwitchLoading(document, { sticky: true, maxMs: 30 });
-    await new Promise(resolve => setTimeout(resolve, 400));
-    expect(root()).toBeNull();
-  });
-
   it('探针注册竞速：探针未注册时在宽限期内等待，注册后按探针判定撤场', async () => {
     // 生产时序复现：documentStart 铺过场，快站 load+320ms 时刻插件探针尚未注册
     showSiteSwitchLoading(document, { settleMs: 10, maxMs: 5000, probeGraceMs: 600 });
@@ -194,5 +181,44 @@ describe('showSiteSwitchLoading', () => {
     expect(document.getElementById(SCROLLBAR_STYLE_ID)).toBeNull();
     // 主样式保留（缓存复用），只回收滚动条样式
     expect(document.getElementById(STYLE_ID)).not.toBeNull();
+  });
+
+  it('持久过场（壳层提交预铺）不自动收场，只由壳层事件撤掉', async () => {
+    showSiteSwitchLoading(document, { persistent: true, settleMs: 10, maxMs: 30 });
+    // 越过 settle 与 maxMs：持久层不得自己淡出（收口靠导航/壳层，无计时器）
+    await new Promise(resolve => setTimeout(resolve, 120));
+    expect(root()).not.toBeNull();
+    expect(root()?.classList.contains('atreader-switch-loading-done')).toBe(false);
+    dismissPersistentSiteSwitchLoading(document);
+    // 立即移除（disarm 废掉旧页定时器，收口不能依赖淡出计时器）
+    expect(root()).toBeNull();
+    expect(document.getElementById(SCROLLBAR_STYLE_ID)).toBeNull();
+  });
+
+  it('壳层收口不误撤新文档的就绪过场（非持久层）', async () => {
+    showSiteSwitchLoading(document, { settleMs: 10_000, maxMs: 10_000, probeGraceMs: 0 });
+    dismissPersistentSiteSwitchLoading(document);
+    await new Promise(resolve => setTimeout(resolve, 320));
+    expect(root()).not.toBeNull();
+    expect(root()?.classList.contains('atreader-switch-loading-done')).toBe(false);
+  });
+
+  it('过场内容按壳层下发的倍率反向抵消站点缩放（全局与显式两条路径）', () => {
+    const view = window as unknown as { __ATREADER_VEIL_SCALE__?: number };
+    // 就绪层挂载早于壳层 eval 时读全局（duokan 1.75 → 0.5714）
+    view.__ATREADER_VEIL_SCALE__ = 1 / 1.75;
+    showSiteSwitchLoading(document, { settleMs: 10_000, maxMs: 10_000 });
+    expect(root()?.querySelector('main')?.style.zoom).toBe(String(1 / 1.75));
+    root()?.remove();
+    // 预铺层由壳层显式传入旧站倍率
+    delete view.__ATREADER_VEIL_SCALE__;
+    showSiteSwitchLoading(document, { persistent: true, contentScale: 1 / 1.1 });
+    expect(root()?.querySelector('main')?.style.zoom).toBe(String(1 / 1.1));
+    root()?.remove();
+    // 无缩放站点不得施加 zoom（避免无谓的合成层）；倍率未到位前不画内容
+    showSiteSwitchLoading(document, { settleMs: 10_000, maxMs: 10_000 });
+    const content = root()?.querySelector('main');
+    expect(content?.style.zoom).toBe('');
+    expect(content?.style.visibility).toBe('hidden');
   });
 });

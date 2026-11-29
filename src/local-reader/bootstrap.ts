@@ -27,8 +27,27 @@ window.addEventListener('unhandledrejection', (event) => {
   report('unhandled_rejection', describeError(event.reason, '未知 Promise 错误'));
 });
 
+// 本地书打开极快，加载层默认隐藏：只有超过宽限仍未就绪才浮现，避免每次
+// 切到本地都看见一层「一闪而逝」的过场。宽限由就绪/致命错误事件取消或提前触发。
+const LOADING_REVEAL_GRACE_MS = 500;
+const loadingLayer = document.getElementById('loadingLayer');
+const revealTimer = window.setTimeout(() => {
+  loadingLayer?.classList.remove('hidden');
+}, LOADING_REVEAL_GRACE_MS);
+const revealLoading = (): void => {
+  window.clearTimeout(revealTimer);
+  loadingLayer?.classList.remove('hidden');
+};
+(window as unknown as Record<string, unknown>).__ATREADER_LOADING_REVEAL__ = {
+  reveal: revealLoading,
+  cancel: () => window.clearTimeout(revealTimer),
+};
+
 const script = document.createElement('script');
 script.src = '/local-reader.js';
 script.onload = () => report('main_script_loaded');
-script.onerror = () => report('main_script_error');
+script.onerror = () => {
+  report('main_script_error');
+  revealLoading();
+};
 document.body.append(script);

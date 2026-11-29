@@ -629,6 +629,61 @@ describe('Qimao site boot guard: article class re-assertion', () => {
     plugin.onUnload();
   });
 
+  it('布局类已在但字号类落默认小字号（慢加载）时换成存储偏好字号类', async () => {
+    history.replaceState({}, '', READER_URL);
+    document.body.innerHTML = `
+      <div class="reader-layout-theme" data-theme="dark">
+        <div class="chapter-detail-wrap reader-box">
+          <div class="chapter-detail-wrap-content">
+            <div class="chapter-detail-article font-16">
+              <div class="article"><p>正文</p></div>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    localStorage.setItem(
+      'qimao_reader_setting_data',
+      JSON.stringify({ theme: 'dark', fontSize: '18', fontFamily: '' }),
+    );
+    const plugin = new QimaoPlugin();
+    const { api } = createApi();
+    plugin.onLoad(api);
+
+    await new Promise(resolve => setTimeout(resolve, 450));
+    const article = document.querySelector('.chapter-detail-wrap-content .chapter-detail-article');
+    expect(article).not.toBeNull();
+    expect(article!.classList.contains('font-18')).toBe(true);
+    expect(article!.classList.contains('font-16')).toBe(false);
+    plugin.onUnload();
+  });
+
+  it('站点 fontSize 存数字（实测形态）且字号类缺失时按数字补写字号类', async () => {
+    history.replaceState({}, '', READER_URL);
+    document.body.innerHTML = `
+      <div class="reader-layout-theme" data-theme="dark">
+        <div class="chapter-detail-wrap reader-box">
+          <div class="chapter-detail-wrap-content">
+            <div class="chapter-detail-article">
+              <div class="article"><p>正文</p></div>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    localStorage.setItem(
+      'qimao_reader_setting_data',
+      JSON.stringify({ theme: 'dark', fontSize: 28, fontFamily: '' }),
+    );
+    const plugin = new QimaoPlugin();
+    const { api } = createApi();
+    plugin.onLoad(api);
+
+    await new Promise(resolve => setTimeout(resolve, 450));
+    const article = document.querySelector('.chapter-detail-wrap-content .chapter-detail-article');
+    expect(article).not.toBeNull();
+    expect(article!.classList.contains('font-28')).toBe(true);
+    plugin.onUnload();
+  });
+
   it('正文未渲染（无 .article）时不凭空造节点，交给看门狗', async () => {
     history.replaceState({}, '', READER_URL);
     document.body.innerHTML = `

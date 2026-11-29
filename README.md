@@ -421,7 +421,7 @@ CI 在每次 push 时自动执行完整的质量门禁（typecheck + test + buil
 </tr>
 <tr>
 <td><code>BookstoreSwitcherManager</code></td>
-<td>🏪 书城切换浮层（TV 键长按呼出，Cmd+Tab 语义）</td>
+<td>🏪 书城短按切换（TV 短按切下一站；长按与 ⌘L 由壳层唤起独立浮层窗口）</td>
 </tr>
 </table>
 

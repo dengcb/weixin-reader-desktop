@@ -318,6 +318,8 @@ pub fn patch_settings<R: Runtime>(
     let _ = app.emit("settings-updated", current);
     // 语音翻页监听跟随设置文档（事件驱动启停/热更新）。
     crate::voice_turner::sync_from_settings(&app, current);
+    // 沉浸标题栏由壳层唯一裁决：设置变更后按主窗当前 URL 重算，页面不参与。
+    crate::commands::sync_immersive_title_bar(&app);
     Ok(outcome)
 }
 
@@ -329,6 +331,7 @@ pub fn update_setting<R: Runtime>(
     let current = SettingsRepository::update_path(&get_settings_path(app), path, value)?;
     let _ = app.emit("settings-updated", &current);
     crate::voice_turner::sync_from_settings(app, &current);
+    crate::commands::sync_immersive_title_bar(app);
     Ok(current)
 }
 
@@ -346,6 +349,7 @@ pub fn set_content_source_enabled<R: Runtime>(
     )?;
     let _ = app.emit("settings-updated", &current);
     let _ = app.emit("plugins-updated", ());
+    crate::commands::sync_immersive_title_bar(app);
     Ok(current)
 }
 

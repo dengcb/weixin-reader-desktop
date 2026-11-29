@@ -272,8 +272,21 @@ URL 滚动位置不存进 settings：
 | `plugin-editor` | 本地编辑器 | 已安装插件编辑、导出、安装 |
 | `plugin-installer` | 安装确认窗 | `.atrd` 确认安装 |
 | `legal-documents` | 隐私、条款与许可 | 仅 `core:default` |
+| `bookstore-switcher` | 书城浮层（应用自有窗口） | 读书城列表、提交切站、隐藏自身 |
 
 远程 `main` 不拥有 FS、Shell、Updater、Dialog、Opener、任意窗口创建或插件管理命令。
+
+## 窗口级 UI：页面零触碰
+
+沉浸标题栏与书城切换浮层是**窗口级**能力，一律由壳层独占，站点页面与本地页面都碰不到。
+
+- **沉浸标题栏**：`commands::set_immersive_title_bar` 是内部函数，**不注册为 IPC 命令**（无 permission、不在任何 capability）。有效态只由 `commands::immersive_hidden_for_url` 按「URL 命中阅读站（`sites::reader_site_id_for_url`）+ 该站 `hideNavbar` + 全局 `immersiveTitleBar`」算出，触发点只有两处：`on_page_load(Started)`（首绘前设定，消除切站闪标题栏）与设置写入后的 `sync_immersive_title_bar`；同值幂等短路，高频设置写入不会反复重设装饰/刷日志。前端 `TitleBarManager` 只订阅 `immersive-title-bar-changed` 做 Windows 碰顶控件，并在初始化时用**只读命令** `get_immersive_title_bar` 向壳层问一次当前态（广播早于页面监听注册，只订阅会漏首帧），不得反向设置、不得自行判定。
+- **书城浮层**：`bookstore_switcher_window` 管理一个**独立 WebviewWindow**（label `bookstore-switcher`，加载应用自有 `bookstore-switcher.html`）。⌘/Ctrl+L 是**原生菜单快捷键**（`show_bookstore_switcher` 菜单项），站点丢焦点也能唤起；遥控 TV **长按判定在 Rust**（`handle_tv_phase`），只有短按事件才转给页面切下一站。窗口**按需创建**（`ensure_window`）：冷启动后第一次长按 TV 也能弹出来。收起只有一套权威：提交走 `hide`（交还主窗焦点），失焦/取消走 `dismiss`（不抢焦点，避免打断设置窗）；`switch_bookstore_by_index` 只在**浮层自身提交**（`from_switcher`）时收起它。浮层内**只有松开修饰键自身才提交**，方向键/Tab 浏览与回车提交后的 keyup 不得再切一次站。macOS 上壳层显式 `makeKeyAndOrderFront` + 设 WKWebView 第一响应者，保证无边框浮层能拿到键盘。
+- **切站过场**：`site_switch_mask` 在 `win.navigate()` **前**由壳层 `eval` 调页面挂点 `__ATREADER_VEIL__.show()` 铺遮罩（inject.ts 在协议守卫前挂载，本地页同样可用），时机与显隐全归壳层，页面没有唤起/收起它的命令。遮罩活在**内容层**而非独立窗口——原生标题栏、红绿灯与窗口圆角天然画在它上面（独立窗口永远压在 chrome 之上，会盖出方角矩形并挡住系统按钮）。收口只有事件路径：导航成功则旧上下文连同遮罩销毁、新文档 documentStart 的就绪层接力到首绘；导航失败由 `install_load_settled_hook`（`WKWebView.loading` KVO，macOS 上 wry 失败不发 Finished）调 hide 撤掉，**无计时器兜底**。预铺层带 `persistent` 标记，`dismissPersistentSiteSwitchLoading` 只撤它、不误撤新文档就绪层。过场内容按 `outerWidth/innerWidth` 测出站点缩放并反向抵消，恒按 100% 呈现。切本地不铺（本地加载极快）；本地阅读器自己的加载层默认隐藏、超过宽限才浮现，快开不闪。
+- **切站权威不被旧页劫持**：受限书页（多看）会自我跳转取消壳层刚发起的导航。提交前与浮层唤起时（主窗失焦前）壳层 eval `DISARM_JS`：捕获拦 pagehide/beforeunload/unload/visibilitychange/blur/freeze/popstate/hashchange、清已武装定时器并禁再武装、停 rAF、废 history 导航与 window.open；原函数存 `__ATREADER_ORIG__`，露出旧页时 `REARM_JS` 原样恢复。**注入不能 100% 干掉劫持**：实测残留向量是「已在途的权限查询请求回调」触发的跳转（延迟约 15s、落地恒为当前 URL），在途 XHR 的 onload 不受 JS 废函数影响。因此保证层是权威重断：`on_main_page_started` 发现落地非目标站时 `reassert`（按劫持页归属站缩放重铺过场 + disarm 它）再 `run_on_main_thread` 排队重发——在 didCommitNavigation 回调里同步 loadRequest 会被 WebKit 吞掉。实测劫持 1~2 次、1~2 秒内落地目标站，用户全程只见过场、不会停死。
+- **几何不持久化**：`bookstore-switcher` 在 `tauri_plugin_window_state` 的 denylist 里（同 `settings`/`startup`）——它的尺寸位置每次由代码算出，回放旧记录会在换显示器/缩放比时覆盖代码几何。
+
+回归防线：`test/tauri_contract.test.ts` 的 *out of page control* 用例（命令/权限/调用点/快捷键/守卫/denylist/失败收口/初始握手）、`test/bookstore_switcher_page.test.ts`（浮层方向键浏览不切站、回车只提交一次、Esc 取消、松修饰键提交、TV 事件、当前站绿框）、Rust 侧 `bookstore_switcher_window` 与 `commands` 单测（菜单动作创建独立窗口、冷启动长按自建窗口、TV 长短按、浮层读列表与提交、沉浸判据）。
 
 ## 开发与验收
 

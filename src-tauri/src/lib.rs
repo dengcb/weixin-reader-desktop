@@ -5,6 +5,7 @@ use tauri::window::Color;
 use tauri::{Emitter, Listener, Manager, WebviewUrl, WebviewWindowBuilder};
 
 mod atvv_core;
+mod bookstore_switcher_window;
 mod commands;
 mod font_cache;
 mod local_books;
@@ -27,6 +28,7 @@ mod remote_voice;
 mod remote_voice_windows;
 mod settings;
 mod sites;
+mod site_switch_mask;
 mod tracker_blocker;
 mod update;
 mod voice_turner;
@@ -572,7 +574,13 @@ pub fn run() {
                         | tauri_plugin_window_state::StateFlags::DECORATIONS
                         | tauri_plugin_window_state::StateFlags::FULLSCREEN,
                 )
-                .with_denylist(&["settings", "startup"])
+                .with_denylist(&[
+                    "settings",
+                    "startup",
+                    // 应用自有浮层窗口：尺寸位置每次由代码算出，回放旧记录会在
+                    // 换显示器/缩放比时覆盖代码几何（同 settings）。
+                    bookstore_switcher_window::LABEL,
+                ])
                 .build(),
         )
         .plugin(tauri_plugin_log::Builder::new()
@@ -736,8 +744,21 @@ pub fn run() {
                 .initialization_script(inject_script)
                 .on_page_load(move |window, payload| {
                     if payload.event() == PageLoadEvent::Started {
+                        log::info!(target: "bookstore", "文档起始 {}", payload.url());
                         generation_on_load.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                         menu::disable_reader_menu_items(window.app_handle());
+                        // 文档起始校验切站落地：被旧页面劫持则按目标站重发导航（事件驱动）。
+                        // 已重发时这个 URL 不是权威目标，别按它预置沉浸（会闪一次错态）。
+                        if menu::on_main_page_started(window.app_handle(), payload.url()) {
+                            return;
+                        }
+                        // 首绘前预置沉浸，避免新文档先以原生标题栏画一帧、注入就绪后才消失的闪烁。
+                        commands::set_immersive_title_bar(
+                            window.app_handle().clone(),
+                            commands::immersive_hidden_for_url(window.app_handle(), payload.url()),
+                        );
+                        // 过场内容反向抵消站点缩放（就绪层与壳层 eval 的时序都覆盖）。
+                        site_switch_mask::compensate_veil_zoom(window.app_handle());
                         return;
                     }
                     if payload.event() != PageLoadEvent::Finished {
@@ -748,6 +769,9 @@ pub fn run() {
                     // 导航刚发起时恢复太早，会被随后的文档加载再次夺走，故以加载
                     // 完成为准（事件驱动，非固定延迟）。覆盖菜单/TV 键/⌘/浮层一切导航。
                     menu::focus_main_webview(window.app_handle());
+                    // 导航落定即收预铺过场：新文档的就绪层不带持久标记，不会被误撤；
+                    // Windows 上失败也发 Finished，旧页面若还在则由此撤掉预铺层。
+                    site_switch_mask::hide(window.app_handle());
                     let finished_generation =
                         generation_on_load.load(std::sync::atomic::Ordering::Acquire);
                     let reveal = reveal_on_load.clone();
@@ -818,12 +842,19 @@ pub fn run() {
             // Browsing 整域标记；非 macOS 为空操作）
             webview_prefs::disable_fraudulent_warning(&win);
 
+            // 切站过场的失败收口（macOS：wry 导航失败不发 Finished，靠 loading KVO）
+            #[cfg(target_os = "macos")]
+            site_switch_mask::install_load_settled_hook(app.handle());
+
             let app_handle = app.handle().clone(); // Re-declare app_handle since we commented out the previous one
 
             // Handle window close event to clear autoFlip.active
             let app_handle_clone = app_handle.clone();
             win.on_window_event(move |event| {
                 if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    // KVO 观察者必须在 WKWebView 释放前摘除，否则退出时抛异常。
+                    #[cfg(target_os = "macos")]
+                    site_switch_mask::remove_load_settled_hook();
                     clear_auto_flip_active(app_handle_clone.clone(), "Window Close");
                 }
                 // 拖拽文件到主窗口：直接打开图书或插件安装确认窗
@@ -1007,7 +1038,7 @@ pub fn run() {
             commands::has_online_sources,
             commands::open_plugin_catalog,
             commands::apply_site_zoom,
-            commands::set_immersive_title_bar,
+            commands::get_immersive_title_bar,
             font_cache::ensure_font_cache,
             commands::get_app_name,
             commands::get_app_version,
@@ -1084,6 +1115,10 @@ pub fn run() {
                             }
                         } else {
                             menu_model::clear_focused_window_if(&label);
+                            // 书城浮层失焦即收起（点别处/切走），由壳层掌管显隐。
+                            if label == bookstore_switcher_window::LABEL {
+                                bookstore_switcher_window::dismiss(app_handle);
+                            }
                         }
                     }
                 }

@@ -280,6 +280,10 @@ mod win {
         let Some(phase) = edge_phase(&mut active, button, is_release) else { return };
         drop(active);
         log::info!(target: TARGET, "按键 {button} {phase}");
+        // TV 长按由壳层直接唤起书城浮层；只有短按才转给页面（切下一站）。
+        if button == "tv" && !crate::bookstore_switcher_window::handle_tv_phase(&ctx.app, phase) {
+            return;
+        }
         if let Some(win) = ctx.app.get_webview_window("main") {
             let _ = win.emit(
                 BUTTON_EVENT,

@@ -1,6 +1,7 @@
 import { AppRuntime } from './core/app_runtime';
 import { applyBootStyles } from './core/boot_styles';
 import {
+  dismissPersistentSiteSwitchLoading,
   isRecentHomeNav,
   isSiteSwitchNavigation,
   showSiteSwitchLoading,
@@ -16,6 +17,15 @@ import {
 } from './core/fullscreen_exit_button';
 
 
+
+// 壳层过场挂点：切站提交瞬间由 Rust eval 调用，时机与显隐全归壳层，页面自身
+// 不决定它。必须在协议守卫之前挂载——本地页（atreader://）切到在线站时同样
+// 要即时预铺。遮罩活在内容层，原生标题栏/红绿灯/窗口圆角天然画在它上面。
+(window as unknown as Record<string, unknown>).__ATREADER_VEIL__ = {
+  show: (contentScale?: number) =>
+    showSiteSwitchLoading(document, { persistent: true, contentScale }),
+  hide: () => dismissPersistentSiteSwitchLoading(document),
+};
 
 async function main(): Promise<void> {
   // 主窗口也会承载本地默认页；阅读运行时只应注入网络站点。
