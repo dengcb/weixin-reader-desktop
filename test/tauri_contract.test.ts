@@ -362,6 +362,66 @@ describe('Tauri application contracts', () => {
     expect(bootstrap).toContain('__ATREADER_LOADING_REVEAL__');
     const readerPage = await readText('src/windows/local-reader.html');
     expect(readerPage).toContain('class="loading-layer hidden"');
+    // 本地页分层渐现：背景立即铺满、内容淡入，消除跨书城切换晃眼。
+    const readerCss = await readText('src/windows/local-reader.css');
+    expect(readerCss).toContain('@keyframes atreader-local-enter');
+    // 正文舞台就绪后才淡入：iframe 首帧白底不得落在渐现 ramp 里（深色纯黑首帧）。
+    expect(readerCss).toContain('.reader-stage { opacity: 0; }');
+    expect(readerCss).toContain('.reader-stage.is-ready { opacity: 1; animation: atreader-local-enter');
+    // fill 必须 backwards：both/forwards 永久占用 opacity，会覆盖 toolbar/navbar
+    // 隐藏态的 opacity:0（⌘O / 遥控菜单键先消失再出现）。
+    expect(readerCss).toContain('body.bars-ready:not(.toolbar-hidden) .local-toolbar {');
+    expect(readerCss).toContain('body.bars-ready:not(.navbar-hidden) .local-navbar {');
+    expect(readerPage).toContain("classList.add('toolbar-hidden')");
+    expect(readerCss).toContain('body.toolbar-hidden .local-toolbar {');
+    const shelfPage = await readText('src/windows/local-shelf.html');
+    expect(shelfPage).toContain('@keyframes atreader-shelf-enter');
+    expect(shelfPage).toContain('.shelf { animation: atreader-shelf-enter');
+    // 主题首帧同步：内联脚本首绘前定主题/纸色，导航前窗底先换目标纸色，
+    // 否则渐现会把「先浅后深」的主题切换闪暴露出来。
+    expect(readerPage).toContain('atreaderLook');
+    expect(readerPage).toContain('document.body.dataset.theme = theme');
+    // 本地页首绘前拦截 contextmenu：幻影右键漏过壳层抑制也不弹默认菜单。
+    expect(readerPage).toContain("document.addEventListener('contextmenu'");
+    const suppressor = await readText('src-tauri/src/media_key_suppressor.rs');
+    expect(suppressor).toContain('pub fn set_menu_key');
+    expect(suppressor).toContain('RIGHT_MOUSE_DOWN');
+    expect(hid).toContain('set_menu_key(phase == "press")');
+    // 首帧主题唯一可靠同步通道是 URL look 参数（localStorage/name 跨域不可靠，实测）。
+    expect(readerPage).toContain("new URLSearchParams(location.search).get('look')");
+    expect(menu).toContain('pub(crate) fn with_local_look');
+    expect(menu).toContain('let nav_url = with_local_look(&url, theme, &paper, tb, nb);');
+    // 解析间隙首绘保护：data-theme 落定前 themed 表面透明，露预置窗底。
+    expect(readerCss).toContain('body:not([data-theme])');
+    const readerSource = await readText('src/local-reader/index.ts');
+    expect(readerSource).toContain('atreaderLook');
+    expect(readerSource).toContain("element('readerStage').classList.add('is-ready')");
+    expect(readerSource).toContain("classList.add('bars-ready')");
+    expect(lib).toContain('local_paper_color_for_url(');
+    expect(menu).toContain('prime_local_look(app, &url)');
+    expect(menu).toContain('set_background_color(Some(tauri::window::Color::from((26, 26, 26))))');
+    const localBooks = await readText('src-tauri/src/local_books.rs');
+    expect(localBooks).toContain('local_paper_color_for_url(app, &url)');
+    expect(localBooks).toContain('with_local_look(&url, theme, &paper, tb, nb)');
+    // 光标隐藏走「多文档 CSS + OS 层」双层协同：
+    // - macOS 用 setHiddenUntilMouseMoves（严禁引用计数 NSCursor hide/unhide）；
+    // - 本地阅读器显式登记封闭 Shadow DOM 章节 iframe，多文档同步 cursor:none
+    //   直接触发 WKWebView 透明光标刷新（避免纯 OS 层在静态页不即时隐藏）；
+    // - 壳层在失焦/导航起始/退出时兜底恢复。
+    expect(commands).toContain('pub fn set_cursor_hidden');
+    expect(commands).toContain('setHiddenUntilMouseMoves');
+    expect(commands).not.toContain('msg_send![class!(NSCursor), hide]');
+    expect(commands).toContain('pub fn restore_cursor_on_app');
+    expect(lib).toContain('commands::set_cursor_hidden,');
+    expect(lib).toContain('commands::restore_cursor()');
+    expect(lib).toContain('commands::restore_cursor_on_app(');
+    expect(mainCapability.permissions).toContain('allow-set-cursor-hidden');
+    expect(readerSource).toContain('registerSameOriginPointerDocument(doc)');
+    const cursorHider = await readText('src/scripts/managers/turner/cursor_hider.ts');
+    expect(cursorHider).toContain("invoke('set_cursor_hidden'");
+    expect(cursorHider).toContain('attachEventToSameOriginIframes');
+    expect(cursorHider).toContain('observeSameOriginPointerDocuments');
+    expect(cursorHider).toContain('wxrd-hide-cursor');
 
     // 过场失败收口：macOS 导航失败不发 Finished，靠 loading KVO 落定（无计时器）。
     expect(mask).toContain('pub fn install_load_settled_hook');
@@ -497,6 +557,7 @@ describe('Tauri application contracts', () => {
       'allow-save-reading-position',
       'allow-get-runtime-plugin',
       'allow-is-main-fullscreen',
+      'allow-set-cursor-hidden',
     ]);
     expect(capability.permissions.map(permissionIdentifier).some(item =>
       /(?:fs|shell|updater|dialog|opener|create|install|uninstall|export)/i.test(item)

@@ -374,8 +374,16 @@
     .bar-count { flex: 1; color: var(--muted); font-size: 12.5px; }
     body.managing main { padding-bottom: 112px; }
 
+    /* 进入书架的分层渐现：底色立即铺满，顶栏先落、问候与书封稍后淡入，
+       与本地阅读页同一节奏，消除跨书城切换的瞬间晃眼。仅 opacity。 */
+    @keyframes atreader-shelf-enter { from { opacity: 0; } to { opacity: 1; } }
+    .topbar { animation: atreader-shelf-enter .26s cubic-bezier(.22, .61, .36, 1) backwards; }
+    .greeting { animation: atreader-shelf-enter .34s cubic-bezier(.22, .61, .36, 1) .03s backwards; }
+    .shelf { animation: atreader-shelf-enter .5s cubic-bezier(.22, .61, .36, 1) .06s backwards; }
+
     @media (prefers-reduced-motion: reduce) {
       .cover, .pill { transition: none; }
+      .topbar, .greeting, .shelf { animation: none; }
     }
     /* 书籍右键菜单：修改名称 / 修改封面 / 恢复默认 */
     .book-ctx { position: fixed; z-index: 60; min-width: 152px; padding: 6px; border-radius: 12px;

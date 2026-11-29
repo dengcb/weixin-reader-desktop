@@ -2,7 +2,9 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "local-reader",
   "description": "Trusted local TXT / EPUB / MOBI(AZW3) / PDF (text layer) reader in the main window",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:default",
     "core:event:default",
@@ -33,6 +35,7 @@
     "allow-local-sha1",
     "allow-rename-local-book",
     "allow-set-local-book-cover",
-    "allow-reset-local-book-customization"
+    "allow-reset-local-book-customization",
+    "allow-set-cursor-hidden"
   ]
 }

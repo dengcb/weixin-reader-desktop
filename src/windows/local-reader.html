@@ -7,7 +7,53 @@
   <title>艾特阅读</title>
   <link rel="stylesheet" href="/local-reader.css">
 </head>
-<body data-theme="light" tabindex="-1">
+<body tabindex="-1">
+  <script>
+    // 首帧同步主题：data-theme 若等 JS 异步恢复，首帧会先画浅色纸再闪成深色。
+    // 通道优先级：URL look 参数（跨域必然存活）> window.name（同源存活）> 系统。
+    // localStorage 在 atreader:// 源下抛 SecurityError、window.name 被 WebKit
+    // 跨域导航清空，均实测不可靠。
+    (function () {
+      var theme = null;
+      var paper = null;
+      var look = new URLSearchParams(location.search).get('look');
+      var tb = new URLSearchParams(location.search).get('tb');
+      var nb = new URLSearchParams(location.search).get('nb');
+      if (!look) {
+        try {
+          var hint = JSON.parse(window.name || 'null');
+          hint = hint && hint.atreaderLook;
+          if (hint && (hint.theme === 'light' || hint.theme === 'dark')) {
+            look = hint.theme + '.' + String(hint.paper || '').replace('#', '');
+            if (tb === null) tb = hint.tb ? '1' : '0';
+            if (nb === null) nb = hint.nb ? '1' : '0';
+          }
+        } catch (e) { /* name 非 JSON 时跟随系统 */ }
+      }
+      if (look) {
+        var parts = look.split('.');
+        if (parts[0] === 'light' || parts[0] === 'dark') {
+          theme = parts[0];
+          if (/^[0-9a-fA-F]{6}$/.test(parts[1] || '')) paper = '#' + parts[1];
+        }
+      }
+      if (!theme) {
+        theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+      document.body.dataset.theme = theme;
+      // 持久化隐藏态首帧生效：否则进页先闪一下工具栏/导航栏再藏起来。
+      if (tb === '1') document.body.classList.add('toolbar-hidden');
+      if (nb === '1') document.body.classList.add('navbar-hidden');
+      if (paper) {
+        document.documentElement.style.background = paper;
+        // 深色正文底透明、底色在 html（与 applyTypography 一致），首帧即同色。
+        document.body.style.background = theme === 'light' ? paper : 'transparent';
+      }
+      // 本地页无右键菜单诉求：首绘前即拦截 contextmenu，遥控菜单键的幻影
+      // 右键即使漏过壳层抑制（如辅助功能未授权）也不弹 WKWebView 默认菜单。
+      document.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);
+    })();
+  </script>
   <header class="local-navbar" id="localNavbar">
     <div class="nav-book" id="bookTitle">正在打开图书</div>
     <span class="nav-rule" aria-hidden="true"></span>

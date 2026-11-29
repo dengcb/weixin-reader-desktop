@@ -28,8 +28,6 @@ const readerContext = (
 }) as unknown as SiteContext;
 
 afterEach(() => {
-  document.documentElement.classList.remove('wxrd-hide-cursor');
-  document.getElementById('wxrd-cursor-hide')?.remove();
   document.getElementById('wxrd-dark-mode-filter')?.remove();
   EventBus.clearHistory();
 });
@@ -49,6 +47,8 @@ describe('manager behavior regression guards', () => {
     expect(CURSOR_POLICY).toEqual({
       hideDelayMs: 3000,
       defaultScrollLockMs: 200,
+      moveThresholdPx: 3,
+      moveThrottleMs: 100,
     });
     expect(AUTO_FLIP_POLICY).toEqual({
       doubleColumnTickMs: 1000,
@@ -119,16 +119,28 @@ describe('manager behavior regression guards', () => {
     });
   });
 
-  it('removes cursor state and injected style during destruction', () => {
+  it('hides/restores the OS cursor and never leaves it hidden on destroy', () => {
+    const calls: Array<[string, unknown]> = [];
+    (window as unknown as Record<string, unknown>).__TAURI__ = {
+      core: {
+        invoke: (command: string, args?: unknown) => {
+          calls.push([command, args]);
+          return Promise.resolve(null);
+        },
+      },
+    };
+    const originalHasFocus = document.hasFocus;
+    document.hasFocus = () => true;
     const hider = new CursorHider(readerContext());
     hider.hideCursor();
-
-    expect(document.documentElement.classList.contains('wxrd-hide-cursor')).toBe(true);
-    expect(document.getElementById('wxrd-cursor-hide')).not.toBeNull();
-
+    expect(calls).toContainEqual(['set_cursor_hidden', { hidden: true }]);
+    // 重复 hide 幂等：不重复发命令。
+    hider.hideCursor();
+    expect(calls.filter(([c]) => c === 'set_cursor_hidden').length).toBe(1);
     hider.destroy();
-    expect(document.documentElement.classList.contains('wxrd-hide-cursor')).toBe(false);
-    expect(document.getElementById('wxrd-cursor-hide')).toBeNull();
+    expect(calls).toContainEqual(['set_cursor_hidden', { hidden: false }]);
+    document.hasFocus = originalHasFocus;
+    delete (window as unknown as Record<string, unknown>).__TAURI__;
   });
 
   it('restores the native theme hooks during destruction', () => {

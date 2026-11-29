@@ -611,6 +611,8 @@ pub fn switch_to_site<R: Runtime>(app: &tauri::AppHandle<R>, site_id: &str) {
             // 不会自动复位。先恢复系统跟随，避免新站点按泄漏的假主题首屏
             // 渲染（matchMedia 被劫持）后再闪烁修正。
             let _ = win.set_theme(None);
+            // 离开本地：窗底复位中性暗色，在线站 commit 帧不残留本地纸色。
+            let _ = win.set_background_color(Some(tauri::window::Color::from((26, 26, 26))));
             // 提交瞬间由壳层铺过场：最早可见，不依赖旧页面/新页面脚本。
             crate::site_switch_mask::show(app, veil_scale);
             // 目标站缩放在导航前设好（zoom 是 webview 级属性）：新文档首帧
@@ -628,6 +630,113 @@ pub fn switch_to_site<R: Runtime>(app: &tauri::AppHandle<R>, site_id: &str) {
             }
         }
     }
+}
+
+/// 本地阅读页首帧纸色：与 local-reader `applyTypography` 同源（深色取背景黑度档，
+/// 浅色固定纸色）。导航前把窗底设成它，commit 到首绘之间不露异色帧（否则浅色用户
+/// 见暗帧、深色用户见亮帧，渐现动画反而把主题切换闪暴露出来）。
+/// 按目标本地页取首帧纸色：书架跟随系统深浅（CSS media 首帧即生效），
+/// 阅读页跟随用户主题设置（深色取背景黑度档）。
+pub(crate) fn local_paper_color_for_url<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    url: &tauri::Url,
+) -> tauri::window::Color {
+    parse_hex_color(&local_look(app, url).1).unwrap_or(tauri::window::Color::from((26, 26, 26)))
+}
+
+/// 目标本地页的（主题, 纸色）。
+pub(crate) fn local_look<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    url: &tauri::Url,
+) -> (&'static str, String) {
+    if crate::is_local_shelf_url(url) {
+        let dark = app
+            .get_webview_window("main")
+            .and_then(|w| w.theme().ok())
+            == Some(tauri::Theme::Dark);
+        return (
+            if dark { "dark" } else { "light" },
+            if dark { "#17181a" } else { "#f7f7f5" }.to_string(),
+        );
+    }
+    let settings =
+        crate::settings::read_settings(app).unwrap_or_else(|_| crate::settings::default_settings());
+    let cfg = settings.get("pluginConfigs").and_then(|c| c.get("local"));
+    let dark = cfg.and_then(|c| c.get("theme")).and_then(|v| v.as_str()) == Some("dark");
+    let paper = if dark {
+        cfg.and_then(|c| c.get("backgroundBlackness"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("#16171a")
+    } else {
+        "#f5f1e8"
+    };
+    (if dark { "dark" } else { "light" }, paper.to_string())
+}
+
+/// 本地页工具栏/导航栏的持久化隐藏态：首帧就要生效，否则进页先闪一下再藏。
+pub(crate) fn local_bars_hidden<R: Runtime>(app: &tauri::AppHandle<R>) -> (bool, bool) {
+    let settings =
+        crate::settings::read_settings(app).unwrap_or_else(|_| crate::settings::default_settings());
+    let site = settings.get("sites").and_then(|s| s.get("local"));
+    let flag = |key: &str| {
+        site.and_then(|s| s.get(key))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    };
+    (flag("hideToolbar"), flag("hideNavbar"))
+}
+
+/// 导航前把目标本地页的主题/纸色写进 window.name：跨导航存活的同步通道，
+/// 供 local-reader.html 首绘前读取（atreader:// 源下 localStorage 不可用，实测）。
+pub(crate) fn prime_local_look<R: Runtime>(app: &tauri::AppHandle<R>, url: &tauri::Url) {
+    let (theme, paper) = local_look(app, url);
+    let (tb, nb) = local_bars_hidden(app);
+    let js = format!(
+        "window.name=JSON.stringify({{atreaderLook:{{theme:'{theme}',paper:'{paper}',tb:{tb},nb:{nb}}}}});"
+    );
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.eval(&js);
+    }
+}
+
+/// 首帧主题的**唯一可靠同步通道**：URL 参数。localStorage 在 atreader:// 源下
+/// 抛 SecurityError、window.name 被 WebKit 跨域导航清空（均实测），只有 URL
+/// 必然存活。先剔除旧 look/tb/nb 再追加，避免记忆 URL 里的过期状态覆盖当前设置。
+pub(crate) fn with_local_look(
+    url: &tauri::Url,
+    theme: &str,
+    paper: &str,
+    tb: bool,
+    nb: bool,
+) -> tauri::Url {
+    let mut out = url.clone();
+    let pairs: Vec<(String, String)> = out
+        .query_pairs()
+        .filter(|(k, _)| k != "look" && k != "tb" && k != "nb")
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    out.set_query(None);
+    {
+        let mut q = out.query_pairs_mut();
+        for (k, v) in pairs {
+            q.append_pair(&k, &v);
+        }
+        q.append_pair("look", &format!("{theme}.{}", paper.trim_start_matches('#')));
+        q.append_pair("tb", if tb { "1" } else { "0" });
+        q.append_pair("nb", if nb { "1" } else { "0" });
+    }
+    out
+}
+
+fn parse_hex_color(hex: &str) -> Option<tauri::window::Color> {
+    let h = hex.trim_start_matches('#');
+    if h.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&h[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&h[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&h[4..6], 16).ok()?;
+    Some(tauri::window::Color::from((r, g, b)))
 }
 
 /// 切换到「本地图书」书城（书城列表序号 0）：允许恢复且有正文记忆时回到
@@ -668,9 +777,18 @@ pub fn switch_to_local<R: Runtime>(app: &tauri::AppHandle<R>) {
     note_site_switch(app, "local", url.as_str());
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_theme(None);
+        // 窗底先换成目标纸色：commit 到首绘之间不露异色帧。
+        let (theme, paper) = local_look(app, &url);
+        let _ = win.set_background_color(Some(
+            parse_hex_color(&paper).unwrap_or(tauri::window::Color::from((26, 26, 26))),
+        ));
+        // 首帧主题同步通道（window.name 同源存活 + URL 参数跨域存活）。
+        prime_local_look(app, &url);
+        let (tb, nb) = local_bars_hidden(app);
+        let nav_url = with_local_look(&url, theme, &paper, tb, nb);
         // 本地页面加载极快，过场只会一闪而过，切本地不铺过场。
         crate::commands::apply_site_zoom(app.clone(), "local".to_string());
-        let _ = win.navigate(url);
+        let _ = win.navigate(nav_url);
     }
 }
 

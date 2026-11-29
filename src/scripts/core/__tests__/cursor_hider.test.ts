@@ -1,12 +1,30 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import type { SiteContext } from '../site_context';
-import { CursorHider } from '../../managers/turner/cursor_hider';
+import { registerSameOriginPointerDocument } from '../iframe_keyboard';
+import { CURSOR_POLICY, CursorHider } from '../../managers/turner/cursor_hider';
 
 const context = (isReaderPage = true) => ({ isReaderPage }) as SiteContext;
 
+const invokeCalls: Array<[string, unknown]> = [];
+let originalHasFocus: typeof document.hasFocus;
+
+beforeEach(() => {
+  invokeCalls.length = 0;
+  (window as unknown as Record<string, unknown>).__TAURI__ = {
+    core: {
+      invoke: (command: string, args?: unknown) => {
+        invokeCalls.push([command, args]);
+        return Promise.resolve(null);
+      },
+    },
+  };
+  originalHasFocus = document.hasFocus;
+  document.hasFocus = () => true;
+});
+
 afterEach(() => {
-  document.documentElement.classList.remove('wxrd-hide-cursor');
-  document.getElementById('wxrd-cursor-hide')?.remove();
+  document.hasFocus = originalHasFocus;
+  delete (window as unknown as Record<string, unknown>).__TAURI__;
 });
 
 describe('CursorHider state and cleanup', () => {
@@ -29,13 +47,68 @@ describe('CursorHider state and cleanup', () => {
     hider.setEnabled(true);
     hider.hideCursor();
     expect((hider as any).mouseHideTimer).toBeNull();
-    expect(document.documentElement.classList.contains('wxrd-hide-cursor')).toBe(false);
+    expect((hider as any).isMouseHidden).toBe(false);
+    expect(invokeCalls.length).toBe(0);
 
     hider.destroy();
     hider.toggle();
     hider.hideCursor();
     expect((hider as any).enabled).toBe(false);
+    expect(invokeCalls.length).toBe(0);
+  });
+
+  it('hides via CSS + OS command and restores cleanly on destroy (idempotent hide)', () => {
+    const hider = new CursorHider(context(true));
+    hider.hideCursor();
+    expect(document.documentElement.classList.contains('wxrd-hide-cursor')).toBe(true);
+    expect(document.getElementById('wxrd-cursor-hide')).not.toBeNull();
+    expect(invokeCalls).toContainEqual(['set_cursor_hidden', { hidden: true }]);
+    hider.hideCursor();
+    expect(invokeCalls.filter(([c]) => c === 'set_cursor_hidden').length).toBe(1);
+    hider.destroy();
+    expect(document.documentElement.classList.contains('wxrd-hide-cursor')).toBe(false);
     expect(document.getElementById('wxrd-cursor-hide')).toBeNull();
+    expect(invokeCalls).toContainEqual(['set_cursor_hidden', { hidden: false }]);
+  });
+
+  it('wakes on iframe viewport movement even when sandboxed screen coordinates stay fixed', async () => {
+    const hider = new CursorHider(context(true));
+    hider.setEnabled(true);
+    document.dispatchEvent(new MouseEvent('pointermove', {
+      bubbles: true,
+      clientX: 100,
+      clientY: 120,
+      screenX: 0,
+      screenY: 0,
+    }));
+    await Bun.sleep(CURSOR_POLICY.moveThrottleMs + 10);
+    hider.hideCursor();
+
+    document.dispatchEvent(new MouseEvent('pointermove', {
+      bubbles: true,
+      clientX: 104,
+      clientY: 120,
+      screenX: 0,
+      screenY: 0,
+    }));
+
+    expect((hider as any).isMouseHidden).toBe(false);
+    expect(invokeCalls).toContainEqual(['set_cursor_hidden', { hidden: false }]);
+    hider.destroy();
+  });
+
+  it('keeps the cursor visible while the pointer rests on interactive chrome', () => {
+    const hider = new CursorHider(context(true));
+    hider.setEnabled(true);
+    const button = document.createElement('button');
+    document.body.append(button);
+    button.dispatchEvent(
+      new MouseEvent('pointermove', { bubbles: true, clientX: 400, clientY: 400 }),
+    );
+    hider.hideCursor();
+    expect((hider as any).isMouseHidden).toBe(false);
+    button.remove();
+    hider.destroy();
   });
 
   it('replaces scroll locks and releases the lock timer during destruction', () => {
@@ -50,15 +123,141 @@ describe('CursorHider state and cleanup', () => {
     expect((hider as any).scrollLockTimer).toBeNull();
   });
 
-  it('removes mouse listeners so later movement cannot restart work', () => {
+  it('wakes immediately on pointermove inside a registered closed-shadow iframe document', () => {
+    const sectionDoc = document.implementation.createHTMLDocument('foliate-section');
+    const unregister = registerSameOriginPointerDocument(sectionDoc);
+    const hider = new CursorHider(context(true));
+    hider.setEnabled(true);
+
+    sectionDoc.dispatchEvent(new MouseEvent('pointermove', {
+      bubbles: true,
+      clientX: 200,
+      clientY: 300,
+    }));
+    hider.hideCursor();
+    expect((hider as any).isMouseHidden).toBe(true);
+
+    // 紧接着（在 moveThrottleMs 节流窗口内）轻微移动即须立刻唤醒，不可被节流吞掉。
+    sectionDoc.dispatchEvent(new MouseEvent('pointermove', {
+      bubbles: true,
+      clientX: 204,
+      clientY: 300,
+    }));
+    expect((hider as any).isMouseHidden).toBe(false);
+    expect(invokeCalls).toContainEqual(['set_cursor_hidden', { hidden: false }]);
+
+    hider.destroy();
+    unregister();
+  });
+
+  it('wakes immediately on stationary pointerdown even during scroll lock', () => {
+    const hider = new CursorHider(context(true));
+    hider.setEnabled(true);
+    document.dispatchEvent(new MouseEvent('pointermove', {
+      bubbles: true,
+      clientX: 150,
+      clientY: 160,
+    }));
+    hider.hideCursor();
+    hider.setScrollLock(10_000);
+
+    // 原地点击（dx=0, dy=0）也应立刻唤醒光标。
+    document.dispatchEvent(new MouseEvent('pointerdown', {
+      bubbles: true,
+      clientX: 150,
+      clientY: 160,
+    }));
+    expect((hider as any).isMouseHidden).toBe(false);
+    expect(invokeCalls).toContainEqual(['set_cursor_hidden', { hidden: false }]);
+    hider.destroy();
+  });
+
+  it('keeps top-level viewport coordinates consistent across chapter iframe swaps', () => {
+    const makeFrameDoc = (topOffset: number): Document => {
+      const doc = document.implementation.createHTMLDocument('chapter');
+      const fakeFrame = {
+        getBoundingClientRect: () => ({ left: 40, top: topOffset }),
+      };
+      Object.defineProperty(doc, 'defaultView', {
+        configurable: true,
+        value: { frameElement: fakeFrame, parent: window },
+      });
+      return doc;
+    };
+
+    const doc1 = makeFrameDoc(66);
+    const doc2 = makeFrameDoc(66);
+    const unreg1 = registerSameOriginPointerDocument(doc1);
+    const unreg2 = registerSameOriginPointerDocument(doc2);
+    const hider = new CursorHider(context(true));
+    hider.setEnabled(true);
+
+    doc1.body.dispatchEvent(new MouseEvent('pointermove', {
+      bubbles: true,
+      clientX: 100,
+      clientY: 100,
+    }));
+    hider.hideCursor();
+
+    // 翻章换新 iframe 时静止指针落在同一顶层坐标（40+100, 66+100）：不误唤醒。
+    doc2.body.dispatchEvent(new MouseEvent('pointermove', {
+      bubbles: true,
+      clientX: 100,
+      clientY: 100,
+    }));
+    expect((hider as any).isMouseHidden).toBe(true);
+
+    // 真正移动 ≥3px 后立刻唤醒。
+    doc2.body.dispatchEvent(new MouseEvent('pointermove', {
+      bubbles: true,
+      clientX: 104,
+      clientY: 100,
+    }));
+    expect((hider as any).isMouseHidden).toBe(false);
+
+    hider.destroy();
+    unreg1();
+    unreg2();
+  });
+
+  it('syncs CSS cursor-hide to registered closed-shadow iframes including newly loaded chapters', () => {
+    const section1 = document.implementation.createHTMLDocument('chapter-1');
+    const unreg1 = registerSameOriginPointerDocument(section1);
+    const hider = new CursorHider(context(true));
+    hider.setEnabled(true);
+
+    hider.hideCursor();
+    expect(document.documentElement.classList.contains('wxrd-hide-cursor')).toBe(true);
+    expect(section1.documentElement.classList.contains('wxrd-hide-cursor')).toBe(true);
+    expect(section1.getElementById('wxrd-cursor-hide')).not.toBeNull();
+
+    // 隐藏期间翻章加载新章节 iframe：自动继承 cursor: none 样式。
+    const section2 = document.implementation.createHTMLDocument('chapter-2');
+    const unreg2 = registerSameOriginPointerDocument(section2);
+    expect(section2.documentElement.classList.contains('wxrd-hide-cursor')).toBe(true);
+    expect(section2.getElementById('wxrd-cursor-hide')).not.toBeNull();
+
+    // 唤醒后顶层与全部章节文档样式同步清除。
+    hider.showCursor();
+    expect(document.documentElement.classList.contains('wxrd-hide-cursor')).toBe(false);
+    expect(section1.documentElement.classList.contains('wxrd-hide-cursor')).toBe(false);
+    expect(section1.getElementById('wxrd-cursor-hide')).toBeNull();
+    expect(section2.documentElement.classList.contains('wxrd-hide-cursor')).toBe(false);
+    expect(section2.getElementById('wxrd-cursor-hide')).toBeNull();
+
+    hider.destroy();
+    unreg1();
+    unreg2();
+  });
+
+  it('removes pointer listeners so later movement cannot restart work', () => {
     const hider = new CursorHider(context(true));
     hider.setEnabled(true);
     hider.destroy();
 
-    document.dispatchEvent(new MouseEvent('mousemove', { screenX: 100, screenY: 100 }));
-    document.dispatchEvent(new MouseEvent('mousedown'));
+    document.dispatchEvent(new MouseEvent('pointermove', { clientX: 100, clientY: 100 }));
+    document.dispatchEvent(new MouseEvent('pointerdown'));
     expect((hider as any).mouseHideTimer).toBeNull();
-    expect((hider as any).onMouseMove).toBeNull();
-    expect((hider as any).onMouseDown).toBeNull();
+    expect((hider as any).onPointerMove).toBeNull();
   });
 });

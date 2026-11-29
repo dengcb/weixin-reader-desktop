@@ -951,6 +951,10 @@ fn emit_button_ref(ctx: &HidContext, button: ButtonRef, phase: &str) {
     if name == "voice" {
         handle_voice_button(&ctx.app, phase);
     }
+    // 菜单键伴随幻影右键：开启/收尾抑制窗口，防 WKWebView 默认上下文菜单。
+    if name == "menu" {
+        crate::media_key_suppressor::set_menu_key(phase == "press");
+    }
     // TV 长按由壳层直接唤起书城浮层；只有短按才转给页面（切下一站）。
     if name == "tv" && !crate::bookstore_switcher_window::handle_tv_phase(&ctx.app, phase) {
         return;

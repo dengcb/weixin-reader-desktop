@@ -39,6 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "open_plugin_catalog",
             "apply_site_zoom",
             "get_immersive_title_bar",
+            "set_cursor_hidden",
             "ensure_font_cache",
             "get_app_name",
             "get_app_version",

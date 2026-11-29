@@ -1302,8 +1302,14 @@ fn navigate_record<R: Runtime>(app: &AppHandle<R>, record: &LocalBookRecord) -> 
     crate::settings::update_setting(app, "global.lastSiteId", json!("local"))?;
     crate::settings::update_setting(app, "sites.local.lastReaderUrl", json!(url.as_str()))?;
     let window = app.get_webview_window("main").ok_or("主阅读窗口不存在")?;
+    // 窗底先换成本地纸色：commit 到首绘之间不露异色帧（含双击/拖拽/文件关联入口）。
+    let _ = window.set_background_color(Some(crate::menu::local_paper_color_for_url(app, &url)));
+    crate::menu::prime_local_look(app, &url);
+    let (theme, paper) = crate::menu::local_look(app, &url);
+    let (tb, nb) = crate::menu::local_bars_hidden(app);
+    let nav_url = crate::menu::with_local_look(&url, theme, &paper, tb, nb);
     window
-        .navigate(url)
+        .navigate(nav_url)
         .map_err(|error| format!("无法打开本地图书：{error}"))?;
     // 应用持久化的本地缩放（菜单 Cmd+=/-/0 在本地图书时写入 sites.local.zoom）
     crate::commands::apply_site_zoom(app.clone(), "local".to_string());

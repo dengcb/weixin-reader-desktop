@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { writeIfChanged } from './write-if-changed';
 
 const rootDir = process.cwd();
 const generatedPath = join(rootDir, 'src', 'scripts', 'inject.js');
@@ -96,8 +97,7 @@ try {
       console.log('inject.js 已修改但与生成结果一致，保留现有文件。');
     }
   } else {
-    copyFileSync(tempPath, generatedPath);
-    console.log('inject.js 已从 inject.ts 生成。');
+    writeIfChanged(tempPath, generatedPath, 'inject.js');
   }
 } finally {
   rmSync(tempDir, { recursive: true, force: true });

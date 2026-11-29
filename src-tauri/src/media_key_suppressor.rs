@@ -16,6 +16,17 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicPtr, AtomicU64, AtomicU8,
 use std::sync::OnceLock;
 
 const NX_SYSDEFINED: u32 = 14;
+/// 遥控菜单键伴随一枚「幻影右键」CGEvent（位置随指针）：焦点不在 webview 时
+/// WKWebView 不派 DOM contextmenu 而直接弹默认菜单（重新载入/检查元素）。
+/// 菜单键活动窗口内吞掉右键按下/抬起，与音量抑制同机制、与焦点无关。
+const RIGHT_MOUSE_DOWN: u32 = 3;
+const RIGHT_MOUSE_UP: u32 = 4;
+const KEY_DOWN: u32 = 10;
+const KEY_UP: u32 = 11;
+/// 菜单键松开后再保留一小段尾巴，覆盖 HID 报文与系统事件的时序差。
+const MENU_TAIL_MS: u64 = 250;
+/// 按住期间的键盘抑制上限：release 报文丢失时不至于长时间吞掉真实键盘输入。
+const MENU_HELD_CAP_MS: u64 = 3_000;
 /// kCGSessionEventTap
 const K_CG_SESSION_EVENT_TAP: u32 = 1;
 /// kCGHeadInsertEventTap
@@ -124,6 +135,8 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 static TAP_PORT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+/// 菜单键幻影右键抑制窗口截止时刻（now_ms 基准）。
+static MENU_SUPPRESS_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 /// 禁 App Nap 的活动断言（NSProcessInfoActivity，返回值自带所有权，
 /// 存静态保持至进程退出，刻意不释放）。
 static NO_NAP_ACTIVITY: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -181,6 +194,16 @@ pub fn set_volume_keys(up: bool, down: bool) {
     }
 }
 
+/// 由 HID 层在菜单键 press/release 时调用：开启/收尾幻影右键抑制窗口。
+pub fn set_menu_key(held: bool) {
+    if held {
+        MENU_SUPPRESS_UNTIL_MS.store(now_ms() + MENU_HELD_CAP_MS, Ordering::SeqCst);
+        ensure_started();
+    } else {
+        MENU_SUPPRESS_UNTIL_MS.store(now_ms() + MENU_TAIL_MS, Ordering::SeqCst);
+    }
+}
+
 /// 启动抑制器（幂等）。未授权时不创建 tap，只记录一次日志。
 pub fn ensure_started() {
     if STARTED.swap(true, Ordering::SeqCst) {
@@ -230,7 +253,11 @@ fn spawn_tap_thread() {
     let spawn = std::thread::Builder::new()
         .name("media-key-suppressor".into())
         .spawn(|| unsafe {
-            let mask: u64 = 1 << NX_SYSDEFINED;
+            let mask: u64 = (1 << NX_SYSDEFINED)
+                | (1 << RIGHT_MOUSE_DOWN)
+                | (1 << RIGHT_MOUSE_UP)
+                | (1 << KEY_DOWN)
+                | (1 << KEY_UP);
             let tap = CGEventTapCreate(
                 K_CG_SESSION_EVENT_TAP,
                 K_CG_HEAD_INSERT_EVENT_TAP,
@@ -279,6 +306,15 @@ unsafe extern "C" fn tap_callback(
         let tap = TAP_PORT.load(Ordering::SeqCst);
         if !tap.is_null() {
             CGEventTapEnable(tap, true);
+        }
+        return event;
+    }
+    // 菜单键幻影事件实测为 keyDown/keyUp（macOS 将遥控菜单键映射为 Application
+    // 键）：WKWebView 非 firstResponder 时据此直接弹原生上下文菜单，不走 DOM
+    // contextmenu，页面拦截无效。故菜单键窗口内连键盘事件一起吞；窗口外照常。
+    if matches!(event_type, RIGHT_MOUSE_DOWN | RIGHT_MOUSE_UP | KEY_DOWN | KEY_UP) {
+        if now_ms() < MENU_SUPPRESS_UNTIL_MS.load(Ordering::SeqCst) {
+            return std::ptr::null_mut();
         }
         return event;
     }

@@ -1,4 +1,5 @@
 import { AppRuntime } from '../scripts/core/app_runtime';
+import { registerSameOriginPointerDocument } from '../scripts/core/iframe_keyboard';
 import { createSiteContext } from '../scripts/core/site_context';
 import { setLocalReaderController, type LocalReaderController } from '../scripts/core/local_runtime_bridge';
 import { settingsStore } from '../scripts/core/settings_store';
@@ -336,6 +337,8 @@ class LocalReader implements LocalReaderController {
   /** 拦截 contextmenu（遥控器菜单键会引发 WebKit 默认菜单；iframe 内需单独挂） */
   private contextMenuGuard: ((event: MouseEvent) => void) | null = null;
   private contextMenuGuardObserver: MutationObserver | null = null;
+  /** 封闭 Shadow DOM 内章节 iframe 的指针事件登记表（按 doc 索引，销毁或卸载时回收） */
+  private sectionPointerDocs = new Map<Document, () => void>();
   private visibilityHandler: (() => void) | null = null;
   private resizeHandler: (() => void) | null = null;
   private destroyed = false;
@@ -736,6 +739,24 @@ class LocalReader implements LocalReaderController {
         localReaderLog('iframe_pointerup_refocused_top');
       } catch { /* 跨 frame 访问受限时静默 */ }
     }, true);
+    // foliate-paginator / foliate-fxl 将章节 iframe 封装在封闭 Shadow DOM
+    // （mode: 'closed'）内，顶层 DOM 扫描与 MutationObserver 均不可见；显式登记
+    // 其 Document，确保 CursorHider 等指针转发器收到正文区移动与点击事件。
+    for (const [trackedDoc, cleanup] of this.sectionPointerDocs) {
+      if (!trackedDoc.defaultView) {
+        this.sectionPointerDocs.delete(trackedDoc);
+        cleanup();
+      }
+    }
+    if (!this.sectionPointerDocs.has(doc)) {
+      const unregister = registerSameOriginPointerDocument(doc);
+      const cleanup = (): void => {
+        this.sectionPointerDocs.delete(doc);
+        unregister();
+      };
+      this.sectionPointerDocs.set(doc, cleanup);
+      doc.defaultView?.addEventListener('pagehide', cleanup, { once: true });
+    }
     if (this.keyHandler) doc.addEventListener('keydown', this.keyHandler, true);
     // 同一 section 内的多个目录项（整部一书、章为锚点）记录锚点节点，
     // 供 currentTocPosition 按文档顺序区分具体章节；无 hash 的项视为章节开头。
@@ -1167,6 +1188,11 @@ class LocalReader implements LocalReaderController {
       // 深色：背景黑度档换底色（放 html），文字亮度档用 brightness 提亮正文
       // body（body 背景透明，底色不被提亮），与微信读书 canvas 提亮效果一致。
       const bgColor = dark ? this.typography.backgroundBlackness : '#f5f1e8';
+      // 首帧同步通道：window.name 跨导航存活（atreader:// 下 localStorage 不可用），
+      // 下次加载首绘前即可拿到主题与纸色（local-reader.html 内联脚本消费）。
+      window.name = JSON.stringify({
+        atreaderLook: { theme: this.typography.theme, paper: bgColor },
+      });
       // 文字亮度直接定色：柔和暗灰 / 标准暖白 / 高亮纯白（深色生效）。
       const textColor = dark
         ? (TEXT_BRIGHTNESS_COLORS[this.typography.textBrightness] ?? '#dedbd2')
@@ -1460,6 +1486,8 @@ class LocalReader implements LocalReaderController {
       hidden = false;
     }
     document.body.classList.toggle('toolbar-hidden', hidden);
+    // 参数就绪才放行显示（CSS 默认拒绝）：杜绝「先显示再隐藏」的首帧闪。
+    document.body.classList.add('bars-ready');
   }
 
   /** 顶部导航栏显隐跟随 sites.local.hideNavbar（遥控器主页键短按 / Home 键共用）。 */
@@ -1471,6 +1499,7 @@ class LocalReader implements LocalReaderController {
       hidden = false;
     }
     document.body.classList.toggle('navbar-hidden', hidden);
+    document.body.classList.add('bars-ready');
   }
 
   /**
@@ -1782,6 +1811,8 @@ class LocalReader implements LocalReaderController {
     (window as unknown as { __ATREADER_LOADING_REVEAL__?: { cancel(): void } })
       .__ATREADER_LOADING_REVEAL__?.cancel();
     element('loadingLayer').classList.add('hidden');
+    // 内容就绪才让正文舞台淡入：此前 iframe 白底不得露出（深色首帧纯黑）。
+    element('readerStage').classList.add('is-ready');
   }
   isReady(): boolean { return this.ready; }
   isDoubleColumn(): boolean { return !this.fixedLayout && this.typography.columnMode === 'double'; }
@@ -1853,6 +1884,10 @@ class LocalReader implements LocalReaderController {
     }
     this.contextMenuGuardObserver?.disconnect();
     this.contextMenuGuardObserver = null;
+    for (const cleanup of Array.from(this.sectionPointerDocs.values())) {
+      cleanup();
+    }
+    this.sectionPointerDocs.clear();
     if (this.visibilityHandler) document.removeEventListener('visibilitychange', this.visibilityHandler);
     this.visibilityHandler = null;
     if (this.resizeHandler) window.removeEventListener('resize', this.resizeHandler);

@@ -33,15 +33,71 @@ const topLevelClientY = (event: MouseEvent, frame: Element): number => {
   }
 };
 
+type SameOriginFrameEvent = 'keydown' | 'keyup' | 'mousemove' | 'pointermove' | 'pointerdown';
+
+/**
+ * 封闭 Shadow DOM（如本地阅读器 foliate-paginator / foliate-fxl）内的同源 iframe
+ * 无法被 document.querySelectorAll('iframe') / MutationObserver 发现；
+ * 仅对指针/鼠标类事件开放显式文档登记，刻意不包含 keydown/keyup，避免在本地阅读页
+ * 与 LocalReader 自身键盘监听形成双活（见 AGENTS.md 硬规则 11）。
+ */
+const POINTER_FRAME_EVENTS: ReadonlySet<SameOriginFrameEvent> = new Set([
+  'mousemove',
+  'pointermove',
+  'pointerdown',
+]);
+
+interface PointerDocSubscriber {
+  attach(doc: Document): void;
+  detach(doc: Document): void;
+}
+
+const registeredPointerDocs = new Set<Document>();
+const pointerDocSubscribers = new Set<PointerDocSubscriber>();
+
+/**
+ * 显式登记无法经由顶层 DOM 枚举的同源子文档（如封闭 Shadow DOM 内的章节 iframe），
+ * 使已存在及后续订阅的指针/鼠标转发器自动挂载；返回清理函数，文档卸载时亦自动注销。
+ */
+export const registerSameOriginPointerDocument = (
+  doc: Document | null | undefined,
+): (() => void) => {
+  if (!doc) return () => {};
+  const isNew = !registeredPointerDocs.has(doc);
+  if (isNew) {
+    registeredPointerDocs.add(doc);
+    for (const subscriber of pointerDocSubscribers) {
+      subscriber.attach(doc);
+    }
+  }
+  let unregistered = false;
+  const win = doc.defaultView;
+  const unregister = (): void => {
+    if (unregistered) return;
+    unregistered = true;
+    if (win && typeof win.removeEventListener === 'function') {
+      win.removeEventListener('pagehide', unregister);
+    }
+    if (!registeredPointerDocs.delete(doc)) return;
+    for (const subscriber of pointerDocSubscribers) {
+      subscriber.detach(doc);
+    }
+  };
+  if (isNew && win && typeof win.addEventListener === 'function') {
+    win.addEventListener('pagehide', unregister, { once: true });
+  }
+  return unregister;
+};
+
 export const attachEventToSameOriginIframes = (
-  eventType: 'keydown' | 'keyup' | 'mousemove',
+  eventType: SameOriginFrameEvent,
   handler: (event: never) => void,
 ): (() => void) => {
   const instrumented = new WeakSet<HTMLIFrameElement>();
   // 缓存每个 doc 的 wrapped 监听器引用——removeEventListener 需要同一引用
   const attached = new Map<Document, EventListener>();
-  // 每个已挂载文档对应的 DOM 观察器（attachDoc 内创建；统一于 detach 断开）
-  const observers: MutationObserver[] = [];
+  // 每个已挂载文档对应的 DOM 观察器（按 doc 索引，注销单个文档时可精准断开）
+  const docObservers = new Map<Document, MutationObserver>();
 
   const wrap = (doc: Document): EventListener => {
     if (eventType !== 'mousemove') return handler as EventListener;
@@ -54,6 +110,19 @@ export const attachEventToSameOriginIframes = (
       }
       (handler as (e: Event) => void)(event);
     };
+  };
+
+  const detachDoc = (doc: Document): void => {
+    const wrapped = attached.get(doc);
+    if (wrapped) {
+      doc.removeEventListener(eventType, wrapped, true);
+      attached.delete(doc);
+    }
+    const docObserver = docObservers.get(doc);
+    if (docObserver) {
+      docObserver.disconnect();
+      docObservers.delete(doc);
+    }
   };
 
   const attachDoc = (doc: Document | null): void => {
@@ -79,7 +148,7 @@ export const attachEventToSameOriginIframes = (
     if (doc.documentElement) {
       docObserver.observe(doc.documentElement, { childList: true, subtree: true });
     }
-    observers.push(docObserver);
+    docObservers.set(doc, docObserver);
   };
 
   const instrument = (iframe: Element): void => {
@@ -131,18 +200,152 @@ export const attachEventToSameOriginIframes = (
     document.addEventListener('DOMContentLoaded', onDomReady);
   }
 
+  let pointerSubscriber: PointerDocSubscriber | null = null;
+  if (POINTER_FRAME_EVENTS.has(eventType)) {
+    pointerSubscriber = {
+      attach: (doc) => {
+        if (!detached) attachDoc(doc);
+      },
+      detach: (doc) => detachDoc(doc),
+    };
+    pointerDocSubscribers.add(pointerSubscriber);
+    for (const doc of registeredPointerDocs) {
+      attachDoc(doc);
+    }
+  }
+
   return () => {
     detached = true;
     observer.disconnect();
     document.removeEventListener('DOMContentLoaded', onDomReady);
-    for (const docObserver of observers) {
+    if (pointerSubscriber) {
+      pointerDocSubscribers.delete(pointerSubscriber);
+      pointerSubscriber = null;
+    }
+    for (const docObserver of docObservers.values()) {
       docObserver.disconnect();
     }
-    observers.length = 0;
+    docObservers.clear();
     for (const [doc, wrapped] of attached) {
       doc.removeEventListener(eventType, wrapped, true);
     }
     attached.clear();
+  };
+};
+
+/**
+ * 观察页面中全部同源子文档的挂载与卸载（包含常规 DOM 嵌套 iframe 以及经由
+ * registerSameOriginPointerDocument 显式登记的封闭 Shadow DOM 章节文档）。
+ * 用于需要在每个同源文档内同步样式/状态的模块（如 CursorHider 多文档 CSS 隐藏）。
+ */
+export const observeSameOriginPointerDocuments = (callbacks: {
+  onAttach: (doc: Document) => void;
+  onDetach?: (doc: Document) => void;
+}): (() => void) => {
+  const instrumented = new WeakSet<HTMLIFrameElement>();
+  const loadListeners = new Map<HTMLIFrameElement, EventListener>();
+  const trackedDocs = new Set<Document>();
+  const docObservers = new Map<Document, MutationObserver>();
+
+  const isIframe = (node: Node): node is Element => node.nodeName === 'IFRAME';
+
+  const detachDoc = (doc: Document): void => {
+    if (!trackedDocs.delete(doc)) return;
+    const docObserver = docObservers.get(doc);
+    if (docObserver) {
+      docObserver.disconnect();
+      docObservers.delete(doc);
+    }
+    callbacks.onDetach?.(doc);
+  };
+
+  const attachDoc = (doc: Document | null): void => {
+    if (!doc || trackedDocs.has(doc)) return;
+    trackedDocs.add(doc);
+    callbacks.onAttach(doc);
+    const docObserver = new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (isIframe(node)) {
+            instrument(node);
+          } else if (node instanceof Element) {
+            node.querySelectorAll?.('iframe').forEach(child => instrument(child));
+          }
+        }
+      }
+    });
+    if (doc.documentElement) {
+      docObserver.observe(doc.documentElement, { childList: true, subtree: true });
+    }
+    docObservers.set(doc, docObserver);
+  };
+
+  const instrument = (iframe: Element): void => {
+    const frame = iframe as HTMLIFrameElement;
+    if (instrumented.has(frame)) return;
+    instrumented.add(frame);
+    const tryAttach = (): void => {
+      try {
+        attachDoc(frame.contentDocument);
+      } catch {
+        // 跨域 iframe：contentDocument 不可访问，静默跳过
+      }
+    };
+    tryAttach();
+    frame.addEventListener('load', tryAttach);
+    loadListeners.set(frame, tryAttach);
+  };
+
+  const observer = new MutationObserver(records => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (isIframe(node)) {
+          instrument(node);
+        } else if (node instanceof Element) {
+          node.querySelectorAll('iframe').forEach(child => instrument(child));
+        }
+      }
+    }
+  });
+
+  const scan = (): void => {
+    document.querySelectorAll('iframe').forEach(node => instrument(node));
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+  };
+  let detached = false;
+  const onDomReady = (): void => {
+    document.removeEventListener('DOMContentLoaded', onDomReady);
+    if (!detached) scan();
+  };
+  if (document.documentElement) {
+    scan();
+  } else {
+    document.addEventListener('DOMContentLoaded', onDomReady);
+  }
+
+  const subscriber: PointerDocSubscriber = {
+    attach: (doc) => {
+      if (!detached) attachDoc(doc);
+    },
+    detach: (doc) => detachDoc(doc),
+  };
+  pointerDocSubscribers.add(subscriber);
+  for (const doc of registeredPointerDocs) {
+    attachDoc(doc);
+  }
+
+  return () => {
+    detached = true;
+    observer.disconnect();
+    document.removeEventListener('DOMContentLoaded', onDomReady);
+    pointerDocSubscribers.delete(subscriber);
+    for (const [frame, listener] of loadListeners) {
+      frame.removeEventListener('load', listener);
+    }
+    loadListeners.clear();
+    for (const doc of Array.from(trackedDocs)) {
+      detachDoc(doc);
+    }
   };
 };
 

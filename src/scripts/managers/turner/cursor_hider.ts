@@ -1,141 +1,299 @@
-
-import { injectCSS, removeCSS } from '../../core/utils';
 import { SiteContext } from '../../core/site_context';
+import {
+  attachEventToSameOriginIframes,
+  observeSameOriginPointerDocuments,
+} from '../../core/iframe_keyboard';
+import { invoke } from '../../core/tauri';
 import { log } from '../../core/logger';
 
 export const CURSOR_POLICY = Object.freeze({
   hideDelayMs: 3000,
   defaultScrollLockMs: 200,
+  /** 小于该位移视为抖动，不唤醒光标。 */
+  moveThresholdPx: 3,
+  /** 唤醒/重置计时器的节流间隔。 */
+  moveThrottleMs: 100,
 });
 
+/** 指针停在交互控件上时不隐藏光标（否则摸黑点按钮）。 */
+const INTERACTIVE_SELECTOR =
+  'a, button, input, select, textarea, summary, [role="button"], [role="link"], ' +
+  '[role="slider"], [role="tab"], [contenteditable="true"], ' +
+  '.local-toolbar, .local-navbar, .reader-panel, #panelOverlay';
+
+const CURSOR_HIDE_CLASS = 'wxrd-hide-cursor';
+const CURSOR_HIDE_STYLE_ID = 'wxrd-cursor-hide';
+const CURSOR_HIDE_CSS =
+  `html.${CURSOR_HIDE_CLASS}, html.${CURSOR_HIDE_CLASS} *, ` +
+  `html.${CURSOR_HIDE_CLASS} *::before, html.${CURSOR_HIDE_CLASS} *::after { cursor: none !important; }`;
+
+/**
+ * 在单个同源文档（顶层或同源 iframe / foliate 封闭 Shadow DOM 章节文档）内切换
+ * `cursor: none !important`：
+ * - WebKit（WKWebView）在 macOS 15 下对静态覆盖区不主动刷新纯 OS 层
+ *   `setHiddenUntilMouseMoves`，唯有文档内计算样式变化才会触发 WebContent
+ *   派发 `SetCursor(noneCursor)` 并连带刷新硬件光标；
+ * - 隐藏时注入样式表、显形时立即移除，正常阅读期间不留通配符规则。
+ */
+const applyCursorHideToDoc = (doc: Document, hidden: boolean): void => {
+  try {
+    const root = doc.documentElement;
+    if (!root) return;
+    if (hidden) {
+      if (!doc.getElementById(CURSOR_HIDE_STYLE_ID)) {
+        const style = doc.createElement('style');
+        style.id = CURSOR_HIDE_STYLE_ID;
+        style.textContent = CURSOR_HIDE_CSS;
+        (doc.head || root).appendChild(style);
+      }
+      root.classList.add(CURSOR_HIDE_CLASS);
+    } else {
+      root.classList.remove(CURSOR_HIDE_CLASS);
+      doc.getElementById(CURSOR_HIDE_STYLE_ID)?.remove();
+    }
+  } catch {
+    // 子文档已脱离或访问受限时静默忽略
+  }
+};
+
+/**
+ * 将任意同源文档（顶层或嵌套 iframe，含封闭 Shadow DOM 内的 foliate 章节文档）
+ * 的指针事件换算到顶层视口坐标：
+ * - sandbox iframe 的 screenX/screenY 可能恒为 0，不可用；
+ * - 统一到顶层视口后，跨 iframe 边界坐标连续，翻章换新 iframe 时静止指针坐标
+ *   不变，不会因文档切换误判位移。
+ */
+const toTopViewportCoords = (e: PointerEvent): { x: number; y: number } => {
+  let x = e.clientX;
+  let y = e.clientY;
+  try {
+    let win: Window | null = (e.target as Node | null)?.ownerDocument?.defaultView ?? null;
+    while (win && win !== window) {
+      const frame = win.frameElement;
+      if (!frame) break;
+      const rect = frame.getBoundingClientRect();
+      x += rect.left;
+      y += rect.top;
+      if (win.parent === win) break;
+      win = win.parent;
+    }
+  } catch {
+    // 跨 frame 访问受限时退回当前文档坐标
+  }
+  return { x, y };
+};
+
+/**
+ * 闲置隐藏鼠标指针（多文档 CSS + OS 层双层协同）。
+ *
+ * - 多文档 CSS：同时向顶层文档与全部同源 iframe（含本地 foliate 封闭 Shadow DOM
+ *   章节文档）施加 `cursor: none !important`（Shadow DOM 容器本身自动继承顶层
+ *   `cursor`），在 macOS WKWebView 与 Windows WebView2 中直接驱动渲染内核下发
+ *   透明光标，不依赖页面额外重排（解决纯 `setHiddenUntilMouseMoves` 在静态页面
+ *   不立即生效、必须切换工具栏才隐藏的问题）。
+ * - OS 层协同：macOS 同步调用无引用计数的 `setHiddenUntilMouseMoves`（物理微动
+ *   即刻自动显形，绝不出现 `[NSCursor hide]` 的冻结/盲移），Windows 同步调用严格
+ *   配对的 `ShowCursor`，覆盖滚动条/跨域区域并在窗口失焦与导航切换时由壳层兜底收回。
+ */
 export class CursorHider {
   private mouseHideTimer: number | null = null;
   private isMouseHidden = false;
-  private isScrollingOrSwiping = false; // Lock to prevent mouse wake-up during scroll
+  private isScrollingOrSwiping = false;
   private scrollLockTimer: number | null = null;
-  private lastScreenX = 0;
-  private lastScreenY = 0;
+  private hasLastPos = false;
+  private lastClientX = 0;
+  private lastClientY = 0;
+  private lastMoveAt = 0;
+  private lastTarget: EventTarget | null = null;
   private siteContext: SiteContext;
-  private timerStarted = false; // 跟踪定时器是否已启动
-  private enabled = false; // 功能开关，默认关闭
+  private enabled = false;
   private destroyed = false;
+  private attached = false;
+  private frameDocs = new Set<Document>();
+  private detachIframes: (() => void) | null = null;
 
-  // Store bound handlers for cleanup
-  private onMouseMove: ((e: MouseEvent) => void) | null = null;
-  private onMouseDown: ((e: MouseEvent) => void) | null = null;
+  private onPointerMove: ((e: PointerEvent) => void) | null = null;
+  private onPointerDown: ((e: PointerEvent) => void) | null = null;
+  private onBlur: (() => void) | null = null;
+  private onFocus: (() => void) | null = null;
 
   constructor(siteContext: SiteContext) {
     this.siteContext = siteContext;
   }
 
-  /**
-   * 设置启用状态
-   */
   public setEnabled(enabled: boolean) {
     if (this.destroyed) return;
     this.enabled = enabled;
     if (enabled) {
-      if (!this.onMouseMove) {
-        this.init();
-      }
-      // 立即启动定时器
+      this.attach();
       this.resetTimer();
     } else {
       this.showCursor();
-      if (this.mouseHideTimer) {
-        window.clearTimeout(this.mouseHideTimer);
-        this.mouseHideTimer = null;
-      }
+      this.clearTimer();
     }
     log.debug(`[CursorHider] 隐藏光标功能: ${enabled ? '启用' : '禁用'}`);
   }
 
-  /**
-   * 切换启用状态
-   */
   public toggle() {
     this.setEnabled(!this.enabled);
   }
 
-  private init() {
-    const resetTimer = () => {
-      // 1. Show cursor immediately
-      if (this.isMouseHidden) {
+  private attach() {
+    if (this.attached) return;
+    this.attached = true;
+
+    const onMove = (e: PointerEvent) => {
+      // 触摸/笔不驱动鼠标光标隐藏。
+      if (e.pointerType && e.pointerType !== 'mouse') return;
+      if (this.isScrollingOrSwiping) return;
+      this.lastTarget = e.target;
+      const { x, y } = toTopViewportCoords(e);
+      if (!this.hasLastPos) {
+        this.hasLastPos = true;
+        this.lastClientX = x;
+        this.lastClientY = y;
+        this.lastMoveAt = Date.now();
         this.showCursor();
+        this.resetTimer();
+        return;
       }
-
-      // 2. Clear existing timer
-      if (this.mouseHideTimer) {
-        window.clearTimeout(this.mouseHideTimer);
-        this.mouseHideTimer = null;
-      }
-
-      // 3. Only start timer if enabled and in Reader Mode
-      if (this.enabled && this.siteContext.isReaderPage) {
-        this.mouseHideTimer = window.setTimeout(() => {
-          this.hideCursor();
-        }, CURSOR_POLICY.hideDelayMs);
-        this.timerStarted = true;
-      }
-    };
-
-    // 保存为实例方法供 setEnabled 调用
-    (this as any).resetTimer = resetTimer;
-
-    let lastMoveTime = 0;
-    this.onMouseMove = (e: MouseEvent) => {
-        // 1. Ignore if strictly locked (during swipe/scroll)
-        if (this.isScrollingOrSwiping) return;
-
-        // 2. Strict check using Screen Coordinates
-        const diffX = Math.abs(e.screenX - this.lastScreenX);
-        const diffY = Math.abs(e.screenY - this.lastScreenY);
-
-        if (diffX < 15 && diffY < 15) {
-            return;
+      const dx = Math.abs(x - this.lastClientX);
+      const dy = Math.abs(y - this.lastClientY);
+      if (dx < CURSOR_POLICY.moveThresholdPx && dy < CURSOR_POLICY.moveThresholdPx) {
+        // macOS 的 setHiddenUntilMouseMoves 在极小物理微动时即可能由系统显形：
+        // 若位移非零但未达唤醒阈值，不立即调用 showCursor（防 Windows 抖动误显），
+        // 仅在 3s 静止后补发一次隐藏以保持状态收敛。
+        if (this.isMouseHidden && (dx > 0 || dy > 0)) {
+          this.scheduleResyncHide();
         }
-
-        this.lastScreenX = e.screenX;
-        this.lastScreenY = e.screenY;
-
-        const now = Date.now();
-        if (now - lastMoveTime > 200) {
-            lastMoveTime = now;
-            // 首次移动鼠标时才启动定时器
-            if (!this.timerStarted) {
-              this.timerStarted = true;
-            }
-            resetTimer();
-        }
+        return;
+      }
+      const now = Date.now();
+      // 唤醒隐藏光标不得被节流吞掉；仅光标已可见时按节流间隔重置计时器。
+      if (!this.isMouseHidden && now - this.lastMoveAt < CURSOR_POLICY.moveThrottleMs) {
+        return;
+      }
+      this.lastClientX = x;
+      this.lastClientY = y;
+      this.lastMoveAt = now;
+      this.showCursor();
+      this.resetTimer();
     };
+    const onDown = (e: PointerEvent) => {
+      // 触摸/笔不驱动鼠标光标隐藏。
+      if (e.pointerType && e.pointerType !== 'mouse') return;
+      this.lastTarget = e.target;
+      const { x, y } = toTopViewportCoords(e);
+      this.hasLastPos = true;
+      this.lastClientX = x;
+      this.lastClientY = y;
+      this.lastMoveAt = Date.now();
+      // 原地点击（dx=dy=0）同样是明确用户交互：绕过位移阈值、节流与滚动锁立即唤醒。
+      this.showCursor();
+      this.resetTimer();
+    };
+    this.onPointerMove = onMove;
+    this.onPointerDown = onDown;
+    this.onBlur = () => {
+      // 失焦立即收回：不把光标藏到别的应用里。
+      this.showCursor();
+      this.clearTimer();
+    };
+    this.onFocus = () => this.resetTimer();
 
-    this.onMouseDown = resetTimer;
-
-    document.addEventListener('mousemove', this.onMouseMove, false);
-    document.addEventListener('mousedown', this.onMouseDown, false);
-    // 不再在初始化时立即调用 resetTimer()
-    // 只有在用户移动鼠标后才开始 3 秒倒计时
+    document.addEventListener('pointermove', onMove, true);
+    document.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('blur', this.onBlur);
+    window.addEventListener('focus', this.onFocus);
+    // 正文可能在同源 iframe（本地 foliate 封闭 Shadow DOM / 部分书城）：事件桥接进去，
+    // 否则指针停在正文上时顶层收不到移动，计时与唤醒都失效。
+    const detachMove = attachEventToSameOriginIframes(
+      'pointermove',
+      onMove as (event: never) => void,
+    );
+    const detachDown = attachEventToSameOriginIframes(
+      'pointerdown',
+      onDown as (event: never) => void,
+    );
+    const detachDocs = observeSameOriginPointerDocuments({
+      onAttach: (doc) => {
+        this.frameDocs.add(doc);
+        if (this.isMouseHidden) applyCursorHideToDoc(doc, true);
+      },
+      onDetach: (doc) => {
+        applyCursorHideToDoc(doc, false);
+        this.frameDocs.delete(doc);
+      },
+    });
+    this.detachIframes = () => {
+      detachMove();
+      detachDown();
+      detachDocs();
+      this.frameDocs.clear();
+    };
   }
 
-  private resetTimer() {
-    // 由 init() 中的 resetTimer 引用调用
-    if (!this.enabled) return;
-
-    if (this.isMouseHidden) {
-      this.showCursor();
+  private detach() {
+    if (!this.attached) return;
+    this.attached = false;
+    if (this.onPointerMove) {
+      document.removeEventListener('pointermove', this.onPointerMove, true);
+      this.onPointerMove = null;
     }
+    if (this.onPointerDown) {
+      document.removeEventListener('pointerdown', this.onPointerDown, true);
+      this.onPointerDown = null;
+    }
+    if (this.onBlur) {
+      window.removeEventListener('blur', this.onBlur);
+      this.onBlur = null;
+    }
+    if (this.onFocus) {
+      window.removeEventListener('focus', this.onFocus);
+      this.onFocus = null;
+    }
+    this.detachIframes?.();
+    this.detachIframes = null;
+  }
 
+  private clearTimer() {
     if (this.mouseHideTimer) {
       window.clearTimeout(this.mouseHideTimer);
       this.mouseHideTimer = null;
     }
+  }
 
-    if (this.siteContext.isReaderPage) {
-      this.mouseHideTimer = window.setTimeout(() => {
-        this.hideCursor();
-      }, CURSOR_POLICY.hideDelayMs);
-      this.timerStarted = true;
-    }
+  private resetTimer() {
+    this.clearTimer();
+    if (!this.enabled || this.destroyed) return;
+    if (!this.siteContext.isReaderPage) return;
+    if (!document.hasFocus()) return;
+    this.mouseHideTimer = window.setTimeout(() => {
+      this.mouseHideTimer = null;
+      this.hideCursor();
+    }, CURSOR_POLICY.hideDelayMs);
+  }
+
+  private scheduleResyncHide() {
+    this.clearTimer();
+    if (!this.enabled || this.destroyed || !this.isMouseHidden) return;
+    if (!this.siteContext.isReaderPage || !document.hasFocus()) return;
+    this.mouseHideTimer = window.setTimeout(() => {
+      this.mouseHideTimer = null;
+      if (!this.enabled || this.destroyed || !this.isMouseHidden) return;
+      if (!this.siteContext.isReaderPage || !document.hasFocus()) return;
+      if (this.isPointerOverInteractive()) return;
+      void invoke('set_cursor_hidden', { hidden: true }).catch(() => undefined);
+    }, CURSOR_POLICY.hideDelayMs);
+  }
+
+  private isPointerOverInteractive(): boolean {
+    // 指针停在交互控件上：保持可见，避免摸黑操作。
+    // 不用全局 Element（happy-dom 不暴露）：鸭子类型判定 closest。
+    const target = this.lastTarget as Element | null;
+    return Boolean(
+      target && typeof target.closest === 'function' && target.closest(INTERACTIVE_SELECTOR),
+    );
   }
 
   public setScrollLock(duration: number = CURSOR_POLICY.defaultScrollLockMs) {
@@ -149,28 +307,30 @@ export class CursorHider {
     }, duration);
   }
 
-  public hideCursor() {
-    if (this.destroyed) return;
-    if (this.isMouseHidden) return;
-    if (!this.siteContext.isReaderPage) return;
+  private applyCssHidden(hidden: boolean) {
+    applyCursorHideToDoc(document, hidden);
+    for (const doc of this.frameDocs) {
+      applyCursorHideToDoc(doc, hidden);
+    }
+  }
 
-    log.debug('[CursorHider] Hiding cursor');
-    document.documentElement.classList.add('wxrd-hide-cursor');
-    injectCSS('wxrd-cursor-hide', `
-      html.wxrd-hide-cursor,
-      html.wxrd-hide-cursor * {
-        cursor: none !important;
-      }
-    `);
+  public hideCursor() {
+    if (this.destroyed || this.isMouseHidden) return;
+    if (!this.siteContext.isReaderPage) return;
+    if (!document.hasFocus()) return;
+    if (this.isPointerOverInteractive()) return;
     this.isMouseHidden = true;
+    log.debug('[CursorHider] Hiding cursor (CSS + OS level)');
+    this.applyCssHidden(true);
+    void invoke('set_cursor_hidden', { hidden: true }).catch(() => undefined);
   }
 
   public showCursor() {
     if (!this.isMouseHidden) return;
-    log.debug('[CursorHider] Showing cursor');
-    document.documentElement.classList.remove('wxrd-hide-cursor');
-    removeCSS('wxrd-cursor-hide');
     this.isMouseHidden = false;
+    log.debug('[CursorHider] Showing cursor (CSS + OS level)');
+    this.applyCssHidden(false);
+    void invoke('set_cursor_hidden', { hidden: false }).catch(() => undefined);
   }
 
   public destroy() {
@@ -178,23 +338,11 @@ export class CursorHider {
     this.destroyed = true;
     this.showCursor();
     this.enabled = false;
-    if (this.mouseHideTimer) {
-      window.clearTimeout(this.mouseHideTimer);
-      this.mouseHideTimer = null;
-    }
+    this.clearTimer();
     if (this.scrollLockTimer) {
-      window.clearTimeout(this.scrollLockTimer);
+      clearTimeout(this.scrollLockTimer);
       this.scrollLockTimer = null;
     }
-
-    if (this.onMouseMove) {
-      document.removeEventListener('mousemove', this.onMouseMove, false);
-      this.onMouseMove = null;
-    }
-    if (this.onMouseDown) {
-      document.removeEventListener('mousedown', this.onMouseDown, false);
-      this.onMouseDown = null;
-    }
-    this.timerStarted = false;
+    this.detach();
   }
 }

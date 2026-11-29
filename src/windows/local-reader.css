@@ -34,6 +34,10 @@ body[data-theme="dark"] {
   --accent: #60c38e;
   --accent-soft: rgba(96, 195, 142, .14);
   --shadow: 0 20px 64px rgba(0, 0, 0, .32);
+  /* 浅色版的白色高光晕在深色下是一团白斑：换成极弱暖光，保持深色纯净。 */
+  background:
+    radial-gradient(circle at 20% 5%, rgba(255, 255, 255, .04), transparent 34rem),
+    var(--paper);
 }
 
 .local-navbar {
@@ -50,6 +54,9 @@ body[data-theme="dark"] {
   background: linear-gradient(to bottom, var(--paper) 62%, transparent);
   transition: transform .22s ease, opacity .22s ease;
   -webkit-app-region: drag;
+  /* 默认不显示：参数（隐藏态）就绪前任何加载顺序都不许闪一下。 */
+  opacity: 0;
+  pointer-events: none;
 }
 .nav-book, .nav-chapter {
   min-width: 0;
@@ -82,6 +89,9 @@ foliate-paginator::part(filter), foliate-fxl::part(filter) { background: var(--p
   box-shadow: 0 10px 32px rgba(40, 34, 27, .10);
   backdrop-filter: blur(18px) saturate(1.15);
   transition: opacity .2s ease, transform .2s ease;
+  /* 默认不显示：参数（隐藏态）就绪前任何加载顺序都不许闪一下。 */
+  opacity: 0;
+  pointer-events: none;
 }
 /* 阅读工具栏显隐（sites.local.hideToolbar）：遥控器菜单键短按 / 菜单 ⌘O 共用 */
 body.toolbar-hidden .local-toolbar {
@@ -302,7 +312,8 @@ body:not([data-theme="dark"]) .tool-button #themeIconLight, body[data-theme="dar
   justify-items: center;
   gap: 18px;
   color: var(--muted);
-  background: var(--paper);
+  /* 透明：底色统一由 html 承担（深色黑度档），加载层不再自带浅色场。 */
+  background: transparent;
   transition: opacity .25s ease, visibility .25s ease;
 }
 .loading-layer.hidden { opacity: 0; visibility: hidden; pointer-events: none; }
@@ -318,3 +329,36 @@ body:not([data-theme="dark"]) .tool-button #themeIconLight, body[data-theme="dar
   .local-toolbar { right: 9px; }
   .reader-panel { right: 68px; }
 }
+
+/* 进入本地阅读的分层渐现：纸色背景立即铺满（整页从透明淡入会先露一帧深色
+   窗底，反而眨眼），chrome 先落、正文稍后淡入，消除跨书城切换的瞬间晃眼。
+   仅 opacity：transform/filter 会为 fixed 后代改包含块，破坏面板定位。 */
+@keyframes atreader-local-enter { from { opacity: 0; } to { opacity: 1; } }
+/* fill 只能用 backwards：both/forwards 会让动画永久占用 opacity（动画优先于
+   普通声明），把 toolbar-hidden / navbar-hidden 的 opacity:0 覆盖掉，工具栏
+   与导航栏就再也藏不住（⌘O / 遥控菜单键先消失再出现）。
+   显示是「默认拒绝」：bars-ready（JS 读完隐藏态参数）后才放行可见 chrome，
+   已隐藏的永不淡入——任何加载顺序都不会先闪一下再藏。 */
+body.bars-ready:not(.navbar-hidden) .local-navbar {
+  opacity: 1;
+  pointer-events: auto;
+  animation: atreader-local-enter .26s cubic-bezier(.22, .61, .36, 1) backwards;
+}
+body.bars-ready:not(.toolbar-hidden) .local-toolbar {
+  opacity: 1;
+  pointer-events: auto;
+  animation: atreader-local-enter .26s cubic-bezier(.22, .61, .36, 1) backwards;
+}
+/* 正文舞台在内容就绪前保持全透明：foliate iframe 首帧是白底，若让它落在
+   渐现 ramp 里，深色用户会看见白色一闪。就绪（hideLoading）那一刻才淡入，
+   此前只露深色底与 chrome——从头到尾不出现白色。 */
+.reader-stage { opacity: 0; }
+.reader-stage.is-ready { opacity: 1; animation: atreader-local-enter .5s cubic-bezier(.22, .61, .36, 1) backwards; }
+
+/* 首帧保护：bootstrap 定主题前存在解析间隙的渲染机会，默认浅色 body 会先画
+   一帧白。data-theme 落定前所有 themed 表面透明，露出导航前已预置的窗底纸色。 */
+body:not([data-theme]) { background: transparent; }
+body:not([data-theme]) .local-navbar,
+body:not([data-theme]) .local-toolbar,
+body:not([data-theme]) .tool-button,
+body:not([data-theme]) .reader-panel { background: transparent; }

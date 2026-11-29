@@ -679,7 +679,12 @@ pub fn run() {
                 }
                 MainStartupTarget::Local(url) => {
                     println!("[Init] Restoring local book: {}", url);
-                    WebviewUrl::CustomProtocol(url)
+                    // 首帧同步通道：启动恢复同样携带主题/纸色/隐藏态，避免首帧闪。
+                    let (theme, paper) = crate::menu::local_look(app.handle(), &url);
+                    let (tb, nb) = crate::menu::local_bars_hidden(app.handle());
+                    WebviewUrl::CustomProtocol(crate::menu::with_local_look(
+                        &url, theme, &paper, tb, nb,
+                    ))
                 }
             };
 
@@ -747,6 +752,8 @@ pub fn run() {
                         log::info!(target: "bookstore", "文档起始 {}", payload.url());
                         generation_on_load.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                         menu::disable_reader_menu_items(window.app_handle());
+                        // 导航切换时兜底恢复光标，防止跨文档/跨进程跳转残留隐藏态。
+                        commands::restore_cursor_on_app(window.app_handle());
                         // 文档起始校验切站落地：被旧页面劫持则按目标站重发导航（事件驱动）。
                         // 已重发时这个 URL 不是权威目标，别按它预置沉浸（会闪一次错态）。
                         if menu::on_main_page_started(window.app_handle(), payload.url()) {
@@ -759,6 +766,20 @@ pub fn run() {
                         );
                         // 过场内容反向抵消站点缩放（就绪层与壳层 eval 的时序都覆盖）。
                         site_switch_mask::compensate_veil_zoom(window.app_handle());
+                        // 跨进程导航会把 WKWebView 的 drawsBackground 复位成默认白底：
+                        // commit 到首绘之间仍会露白帧。本地页在 Started 再压一次目标纸色。
+                        if crate::sites::reader_site_id_for_url(window.app_handle(), payload.url())
+                            .as_deref()
+                            == Some("local")
+                            || crate::is_local_shelf_url(payload.url())
+                        {
+                            let _ = window.set_background_color(Some(
+                                crate::menu::local_paper_color_for_url(
+                                    window.app_handle(),
+                                    payload.url(),
+                                ),
+                            ));
+                        }
                         return;
                     }
                     if payload.event() != PageLoadEvent::Finished {
@@ -1039,6 +1060,7 @@ pub fn run() {
             commands::open_plugin_catalog,
             commands::apply_site_zoom,
             commands::get_immersive_title_bar,
+            commands::set_cursor_hidden,
             font_cache::ensure_font_cache,
             commands::get_app_name,
             commands::get_app_version,
@@ -1071,6 +1093,8 @@ pub fn run() {
                 // Exit - triggered when event loop is exiting (including macOS Command+Q)
                 tauri::RunEvent::Exit => {
                     clear_auto_flip_active(app_handle.clone(), "Exit");
+                    // 光标隐藏是进程级状态：退出前收回，不留给系统。
+                    commands::restore_cursor();
                 }
                 // WindowEvent - monitor for destroyed/close events
                 tauri::RunEvent::WindowEvent { label, event, .. } => {
@@ -1099,6 +1123,7 @@ pub fn run() {
                     if label == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                         println!("[WindowEvent] Window '{}' destroyed", label);
                         clear_auto_flip_active(app_handle.clone(), "WindowEvent");
+                        commands::restore_cursor_on_app(app_handle);
                     }
                     // 编辑器窗口获得焦点时显示编辑菜单，失去焦点时隐藏
                     if let tauri::WindowEvent::Focused(focused) = event {
@@ -1115,6 +1140,10 @@ pub fn run() {
                             }
                         } else {
                             menu_model::clear_focused_window_if(&label);
+                            // 主窗口失焦立即收回光标：切应用/开设置窗/唤起书城浮层时不留隐藏态。
+                            if label == "main" {
+                                commands::restore_cursor_on_app(app_handle);
+                            }
                             // 书城浮层失焦即收起（点别处/切走），由壳层掌管显隐。
                             if label == bookstore_switcher_window::LABEL {
                                 bookstore_switcher_window::dismiss(app_handle);

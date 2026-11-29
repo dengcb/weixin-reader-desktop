@@ -43,6 +43,7 @@
     "allow-get-reading-position",
     "allow-save-reading-position",
     "allow-get-runtime-plugin",
-    "allow-is-main-fullscreen"
+    "allow-is-main-fullscreen",
+    "allow-set-cursor-hidden"
   ]
 }

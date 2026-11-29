@@ -706,6 +706,76 @@ pub fn get_immersive_title_bar<R: Runtime>(
     Ok(immersive_hidden_for_url(&app, &url))
 }
 
+static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// 闲置隐藏鼠标指针（OS 层）。CSS `cursor:none` 穿不进同源 iframe（且 WebKit
+/// 不会对静止指针立即重绘）；OS 层隐藏与渲染层级无关，iframe/Canvas 一律生效。
+///
+/// macOS 使用 `[NSCursor setHiddenUntilMouseMoves:]` 而非 `hide`/`unhide`：
+/// - `hide`/`unhide` 为引用计数锁，移动鼠标不会自动恢复；一旦页面漏收事件
+///   （如 foliate 封闭 Shadow DOM iframe）或与 WKWebView 自身 `SetCursor`
+///   竞争，会导致光标冻结或隐形盲移直至移出很远。
+/// - `setHiddenUntilMouseMoves:YES` 无引用计数，系统 WindowServer 在物理鼠标
+///   微动瞬间零延迟自动显形，绝不冻结或锁死；故 macOS 下每次 `hidden=true`
+///   都允许下发（系统可能已因微动自行解除）。
+/// Windows `ShowCursor` 为引用计数，必须严格按 `CURSOR_HIDDEN` 跃迁配对。
+#[tauri::command]
+pub fn set_cursor_hidden<R: Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+    hidden: bool,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("只有主阅读窗口可以控制光标隐藏".to_string());
+    }
+    let was_hidden = CURSOR_HIDDEN.swap(hidden, Ordering::SeqCst);
+    // macOS 的 setHiddenUntilMouseMoves 会在物理移动后由系统自动解除，
+    // hidden=true 时不可因旧标记为 true 而短路；hidden=false 与 Windows
+    // （ShowCursor 引用计数）均严格按状态跃迁去重。
+    #[cfg(target_os = "macos")]
+    let should_apply = hidden || was_hidden;
+    #[cfg(not(target_os = "macos"))]
+    let should_apply = was_hidden != hidden;
+    if !should_apply {
+        return Ok(());
+    }
+    log::info!(target: "frontend", "[Cursor] OS 层光标 hidden={hidden}");
+    let _ = app.run_on_main_thread(move || apply_cursor_hidden(hidden));
+    Ok(())
+}
+
+fn apply_cursor_hidden(hidden: bool) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2::{class, msg_send};
+        let _: () = msg_send![class!(NSCursor), setHiddenUntilMouseMoves: hidden];
+    }
+    #[cfg(target_os = "windows")]
+    unsafe {
+        #[link(name = "user32")]
+        extern "system" {
+            fn ShowCursor(bShow: i32) -> i32;
+        }
+        ShowCursor(if hidden { 0 } else { 1 });
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = hidden;
+}
+
+/// 退出前在主线程同步收回光标，避免把隐藏状态留给系统。
+pub fn restore_cursor() {
+    if CURSOR_HIDDEN.swap(false, Ordering::SeqCst) {
+        apply_cursor_hidden(false);
+    }
+}
+
+/// 壳层事件（主窗口失焦、销毁、导航切换）兜底恢复光标。
+pub fn restore_cursor_on_app<R: Runtime>(app: &AppHandle<R>) {
+    if CURSOR_HIDDEN.swap(false, Ordering::SeqCst) {
+        let _ = app.run_on_main_thread(|| apply_cursor_hidden(false));
+    }
+}
+
 #[tauri::command]
 pub fn get_app_name<R: Runtime>(app: AppHandle<R>) -> String {
     app.config()
