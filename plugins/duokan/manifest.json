@@ -1,8 +1,8 @@
 {
   "id": "duokan",
   "name": "多看",
-  "version": "1.0.1",
-  "description": "多看网页版在线阅读（原生双页排版，桥接空格/翻页键）",
+  "version": "1.0.2",
+  "description": "多看网页版在线阅读（原生双页排版、隐藏工具栏、正文系统深色模式与翻页键桥接）",
   "author": "艾特阅读团队",
   "homepage": "https://github.com/dengcb/weixin-reader-desktop",
   "sourceType": "web",
@@ -16,6 +16,7 @@
     "shelf": "https://www.duokan.com/pc/boughtlist"
   },
   "capabilities": {
+    "hideToolbar": true,
     "autoFlip": true,
     "nativeTheme": true,
     "progressTracker": true

@@ -89,9 +89,21 @@ describe('openReaderToc', () => {
     expectClick('.right-button-group-first-button', 'dedao');
   });
 
-  it('多看：点击控制栏的 j-toc 按钮', () => {
+  it('多看：点击控制栏的 j-toc 按钮，隐藏工具栏时先临时揭示再恢复', async () => {
     mount('<div class="j-md-ctrl"><ul class="btn"><li><span class="j-toc"></span></li></ul></div>');
-    expectClick('.j-toc', 'duokan');
+    const style = document.createElement('style');
+    style.id = 'plugin-duokan-toolbar';
+    style.textContent = '.m-reader .rd_cntrl { display: none !important; }';
+    document.head.append(style);
+    let disabledDuringClick = false;
+    document.querySelector('.j-toc')?.addEventListener('click', () => {
+      disabledDuringClick = style.disabled;
+    });
+    expect(openReaderToc('duokan')).toBe('opened');
+    expect(disabledDuringClick).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(style.disabled).toBe(false);
+    style.remove();
   });
 
   it('按文本兜底取最深节点，避免点到包裹整页的容器', () => {

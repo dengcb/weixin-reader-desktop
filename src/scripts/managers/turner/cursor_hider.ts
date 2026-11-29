@@ -23,6 +23,8 @@ const INTERACTIVE_SELECTOR =
 
 const CURSOR_HIDE_CLASS = 'wxrd-hide-cursor';
 const CURSOR_HIDE_STYLE_ID = 'wxrd-cursor-hide';
+const CURSOR_VEIL_ID = 'wxrd-cursor-veil';
+const CURSOR_VEIL_REANCHOR_WINDOW_MS = 80;
 const CURSOR_HIDE_CSS =
   `html.${CURSOR_HIDE_CLASS}, html.${CURSOR_HIDE_CLASS} *, ` +
   `html.${CURSOR_HIDE_CLASS} *::before, html.${CURSOR_HIDE_CLASS} *::after { cursor: none !important; }`;
@@ -56,6 +58,16 @@ const applyCursorHideToDoc = (doc: Document, hidden: boolean): void => {
   }
 };
 
+interface TopViewportCoords {
+  x: number;
+  y: number;
+  /**
+   * 为 true 表示事件来自子文档且拿不到 frameElement（例如封闭 Shadow DOM 内的
+   * foliate iframe），坐标仍为子文档局部系而非顶层视口系。
+   */
+  uncertainOffset: boolean;
+}
+
 /**
  * 将任意同源文档（顶层或嵌套 iframe，含封闭 Shadow DOM 内的 foliate 章节文档）
  * 的指针事件换算到顶层视口坐标：
@@ -63,14 +75,22 @@ const applyCursorHideToDoc = (doc: Document, hidden: boolean): void => {
  * - 统一到顶层视口后，跨 iframe 边界坐标连续，翻章换新 iframe 时静止指针坐标
  *   不变，不会因文档切换误判位移。
  */
-const toTopViewportCoords = (e: PointerEvent): { x: number; y: number } => {
+const toTopViewportCoords = (e: PointerEvent): TopViewportCoords => {
   let x = e.clientX;
   let y = e.clientY;
+  let uncertainOffset = false;
   try {
-    let win: Window | null = (e.target as Node | null)?.ownerDocument?.defaultView ?? null;
+    const doc = (e.target as Node | null)?.ownerDocument ?? null;
+    let win: Window | null = doc?.defaultView ?? null;
+    if (doc && doc !== document && (!win || win === window)) {
+      uncertainOffset = true;
+    }
     while (win && win !== window) {
       const frame = win.frameElement;
-      if (!frame) break;
+      if (!frame) {
+        uncertainOffset = true;
+        break;
+      }
       const rect = frame.getBoundingClientRect();
       x += rect.left;
       y += rect.top;
@@ -79,8 +99,9 @@ const toTopViewportCoords = (e: PointerEvent): { x: number; y: number } => {
     }
   } catch {
     // 跨 frame 访问受限时退回当前文档坐标
+    uncertainOffset = true;
   }
-  return { x, y };
+  return { x, y, uncertainOffset };
 };
 
 /**
@@ -101,6 +122,7 @@ export class CursorHider {
   private isScrollingOrSwiping = false;
   private scrollLockTimer: number | null = null;
   private hasLastPos = false;
+  private lastCoordsUncertainOffset = false;
   private lastClientX = 0;
   private lastClientY = 0;
   private lastMoveAt = 0;
@@ -110,6 +132,8 @@ export class CursorHider {
   private destroyed = false;
   private attached = false;
   private frameDocs = new Set<Document>();
+  private cursorVeil: HTMLDivElement | null = null;
+  private veilMountedAt = 0;
   private detachIframes: (() => void) | null = null;
 
   private onPointerMove: ((e: PointerEvent) => void) | null = null;
@@ -147,9 +171,28 @@ export class CursorHider {
       if (e.pointerType && e.pointerType !== 'mouse') return;
       if (this.isScrollingOrSwiping) return;
       this.lastTarget = e.target;
-      const { x, y } = toTopViewportCoords(e);
+      const { x, y, uncertainOffset } = toTopViewportCoords(e);
+      // 本地阅读挂载顶层透明遮罩时，WebKit 可能在静止指针下立即补发一条
+      // movementX/Y 均为 0 的合成 pointermove；若之前来自拿不到 frameElement 偏移的
+      // 封闭 Shadow DOM iframe，仅把坐标锚点对齐到顶层视口，避免误判大位移而自醒。
+      if (
+        this.isMouseHidden &&
+        this.cursorVeil &&
+        e.target === this.cursorVeil &&
+        this.lastCoordsUncertainOffset &&
+        Date.now() - this.veilMountedAt < CURSOR_VEIL_REANCHOR_WINDOW_MS &&
+        (e.movementX ?? 0) === 0 &&
+        (e.movementY ?? 0) === 0
+      ) {
+        this.hasLastPos = true;
+        this.lastCoordsUncertainOffset = false;
+        this.lastClientX = x;
+        this.lastClientY = y;
+        return;
+      }
       if (!this.hasLastPos) {
         this.hasLastPos = true;
+        this.lastCoordsUncertainOffset = uncertainOffset;
         this.lastClientX = x;
         this.lastClientY = y;
         this.lastMoveAt = Date.now();
@@ -173,6 +216,7 @@ export class CursorHider {
       if (!this.isMouseHidden && now - this.lastMoveAt < CURSOR_POLICY.moveThrottleMs) {
         return;
       }
+      this.lastCoordsUncertainOffset = uncertainOffset;
       this.lastClientX = x;
       this.lastClientY = y;
       this.lastMoveAt = now;
@@ -183,8 +227,9 @@ export class CursorHider {
       // 触摸/笔不驱动鼠标光标隐藏。
       if (e.pointerType && e.pointerType !== 'mouse') return;
       this.lastTarget = e.target;
-      const { x, y } = toTopViewportCoords(e);
+      const { x, y, uncertainOffset } = toTopViewportCoords(e);
       this.hasLastPos = true;
+      this.lastCoordsUncertainOffset = uncertainOffset;
       this.lastClientX = x;
       this.lastClientY = y;
       this.lastMoveAt = Date.now();
@@ -312,6 +357,35 @@ export class CursorHider {
     for (const doc of this.frameDocs) {
       applyCursorHideToDoc(doc, hidden);
     }
+    this.syncCursorVeil(hidden);
+  }
+
+  /**
+   * 本地阅读正文位于封闭 Shadow DOM 的沙箱 iframe 内：macOS 15 WKWebView 在鼠标
+   * 移动进入该子框架后，对静止指针下的子文档样式变更不再向顶层派发 SetCursor 刷新。
+   * 仅本地页（全分页无竖向滚动）在隐藏期间于顶层铺设透明遮罩，直接把悬停目标切回
+   * 顶层文档触发 WebKit 透明光标；移动或点击即刻摘除，不拦截任何阅读交互。
+   */
+  private syncCursorVeil(hidden: boolean) {
+    if (!hidden) {
+      this.cursorVeil?.remove();
+      this.cursorVeil = null;
+      document.getElementById(CURSOR_VEIL_ID)?.remove();
+      return;
+    }
+    if (this.siteContext.siteId !== 'local') return;
+    if (this.cursorVeil?.isConnected) return;
+    const root = document.documentElement;
+    if (!root) return;
+    const veil = document.createElement('div');
+    veil.id = CURSOR_VEIL_ID;
+    veil.setAttribute('aria-hidden', 'true');
+    veil.style.cssText =
+      'position:fixed;inset:0;z-index:2147483646;background:transparent;' +
+      'cursor:none !important;pointer-events:auto;';
+    root.appendChild(veil);
+    this.cursorVeil = veil;
+    this.veilMountedAt = Date.now();
   }
 
   public hideCursor() {

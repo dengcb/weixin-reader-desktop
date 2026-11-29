@@ -32,6 +32,7 @@
 import type {
   PluginAPI,
   PluginManifest,
+  PluginStyles,
   ReaderPlugin,
 } from '../../src/scripts/core/plugin_types';
 // api.log 是 console-only 实现（core/logger.ts），落文件诊断必须走 logToFile
@@ -58,13 +59,15 @@ const READER_ENTRY_TTL_MS = 10000;
 const AUTO_ZOOM_KEY = 'spread-auto-zoom';
 /// 补偿档位应用的延迟：让过 app_runtime 装配尾部的设置缩放应用（晚到者胜）。
 const SPREAD_ZOOM_DELAY_MS = 600;
+/// 阅读页根元素标记类：用于隔离 theme-night.css 的 `color-scheme` 与暗底规则，不污染书城门户。
+const READER_ROOT_CLASS = 'atreader-duokan-reader';
 
 // 运行时代码中不内联 manifest 的 base64 图标，避免插件编辑器顶部出现超长数据行。
 const DUOKAN_RUNTIME_MANIFEST: PluginManifest = {
   id: 'duokan',
   name: '多看',
-  version: '1.0.1',
-  description: '多看网页版在线阅读（原生双页排版，桥接空格/翻页键）',
+  version: '1.0.2',
+  description: '多看网页版在线阅读（原生双页排版、隐藏工具栏、正文系统深色模式与翻页键桥接）',
   author: '艾特阅读团队',
   homepage: 'https://github.com/dengcb/weixin-reader-desktop',
   sourceType: 'web',
@@ -75,6 +78,7 @@ const DUOKAN_RUNTIME_MANIFEST: PluginManifest = {
     readerPattern: '/reader/www/app\\.html',
   },
   capabilities: {
+    hideToolbar: true,
     autoFlip: true,
     nativeTheme: true,
   },
@@ -84,6 +88,7 @@ export class DuokanPlugin implements ReaderPlugin {
   readonly manifest = DUOKAN_RUNTIME_MANIFEST;
 
   private api: PluginAPI | null = null;
+  private unsubscribeSettings: (() => void) | null = null;
   private patternObserver: MutationObserver | null = null;
   private bodyWaitObserver: MutationObserver | null = null;
   private patternEnsured = false;
@@ -98,6 +103,8 @@ export class DuokanPlugin implements ReaderPlugin {
 
   onLoad(api: PluginAPI): void {
     this.api = api;
+    this.unsubscribeSettings = api.settings.subscribe(settings => this.applySettings(settings));
+    this.applySettings(api.settings.getAll());
     this.ensureDoublePage();
     // 双页对开门槛补偿：阅读页 + 横排态时评估一次（见 evaluateSpreadZoom）
     this.scheduleSpreadZoom();
@@ -123,6 +130,11 @@ export class DuokanPlugin implements ReaderPlugin {
   onUnload(): void {
     this.disarmWatchdog?.();
     this.disarmWatchdog = null;
+    this.unsubscribeSettings?.();
+    this.unsubscribeSettings = null;
+    this.api?.style.remove('toolbar');
+    this.api?.style.remove('theme-night');
+    document.documentElement?.classList.remove(READER_ROOT_CLASS);
     this.patternObserver?.disconnect();
     this.patternObserver = null;
     this.bodyWaitObserver?.disconnect();
@@ -525,12 +537,50 @@ export class DuokanPlugin implements ReaderPlugin {
     );
   }
 
-  getStyles() {
-    return {};
+  getStyles(): PluginStyles {
+    const file = (name: string): string => this.api?.style.getFile(name) ?? '';
+    return {
+      toolbar: {
+        enabled: file('toolbar.css'),
+        disabled: '',
+      },
+      custom: {
+        nightTone: file('theme-night.css'),
+      },
+    };
   }
 
   getReaderMenuItems(): string[] {
-    return ['auto_flip'];
+    return ['hide_toolbar', 'auto_flip'];
+  }
+
+  private applySettings(settings: Record<string, unknown>): void {
+    if (!this.api) return;
+    if (!this.isReaderPage()) {
+      document.documentElement?.classList.remove(READER_ROOT_CLASS);
+      this.api.style.remove('toolbar');
+      this.api.style.remove('theme-night');
+      return;
+    }
+
+    document.documentElement?.classList.add(READER_ROOT_CLASS);
+    const styles = this.getStyles();
+    /*! @capability hideToolbar [功能能力：隐藏工具栏] 菜单状态与清单能力同时开启才注入 toolbar.css。 */
+    const hideToolbar = settings.hideToolbar === true
+      && this.manifest.capabilities.hideToolbar === true;
+    this.applyStyleFile('toolbar', styles.toolbar?.enabled ?? '', hideToolbar);
+    // 阅读页系统深色模式：样式内用 @media (prefers-color-scheme: dark) 自动跟随系统明暗，
+    // 浅色系统下天然惰性，系统切换主题实时生效。
+    this.applyStyleFile('theme-night', styles.custom?.nightTone ?? '', true);
+  }
+
+  private applyStyleFile(id: string, css: string, enabled: boolean): void {
+    if (!this.api) return;
+    if (!enabled || !css) {
+      this.api.style.remove(id);
+      return;
+    }
+    this.api.style.inject(id, css);
   }
 }
 

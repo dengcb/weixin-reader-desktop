@@ -167,6 +167,31 @@ fn reader_path_matches(path: &str, pattern: &str) -> bool {
     }
 }
 
+/// 当前 URL 所属站点 id（本地书架与本地阅读页均记作 "local"）；未知域名返回 None。
+/// 供原生层在文档起始（PageLoadEvent::Started）精确切换对应站点缩放，也供
+/// apply_site_zoom IPC 拦截来自已卸载旧页面的过期缩放请求。
+pub(crate) fn site_id_for_url_with_plugins(
+    plugins: &[plugin_manager::PluginInfo],
+    url: &tauri::Url,
+) -> Option<String> {
+    if url.scheme() == "atreader" || url.host_str() == Some("atreader.localhost") {
+        return Some("local".to_string());
+    }
+    let host = url.host_str()?;
+    plugins
+        .iter()
+        .find(|plugin| plugin_matches_host(plugin, host))
+        .map(|plugin| plugin.id.clone())
+}
+
+pub fn site_id_for_url<R: Runtime>(app: &AppHandle<R>, url: &tauri::Url) -> Option<String> {
+    if url.scheme() == "atreader" || url.host_str() == Some("atreader.localhost") {
+        return Some("local".to_string());
+    }
+    let plugins = plugin_manager::get_installed_plugins(app).unwrap_or_default();
+    site_id_for_url_with_plugins(&plugins, url)
+}
+
 /// 当前 URL 命中的阅读站点 id（本地阅读页记作 "local"）；非阅读页返回 None。
 /// 供原生层在导航起始判定阅读上下文（首绘前预置沉浸标题栏等）。
 pub fn reader_site_id_for_url<R: Runtime>(app: &AppHandle<R>, url: &tauri::Url) -> Option<String> {
@@ -445,5 +470,57 @@ mod tests {
         // 非法正则退回子串匹配
         assert!(reader_path_matches("/x/a(unclosed/y", "a(unclosed/y"));
         assert!(!reader_path_matches("/other", "a(unclosed/y"));
+    }
+
+    #[test]
+    fn site_id_for_url_resolves_local_and_online_pages_and_returns_none_for_unknown() {
+        let mut duokan = plugin("duokan", "https://www.duokan.com/pc/", true);
+        duokan.site.as_mut().unwrap().domain = json!(["duokan.com", "book.duokan.com"]);
+        let mut weread = plugin("weread", "https://weread.qq.com/", true);
+        weread.site.as_mut().unwrap().domain = json!("weread.qq.com");
+        let plugins = vec![duokan, weread];
+
+        // 本地协议（macOS / Windows）无论书架还是阅读页一律归属 local
+        assert_eq!(
+            site_id_for_url_with_plugins(
+                &plugins,
+                &tauri::Url::parse("atreader://localhost/local-reader?bookId=1").unwrap()
+            )
+            .as_deref(),
+            Some("local")
+        );
+        assert_eq!(
+            site_id_for_url_with_plugins(
+                &plugins,
+                &tauri::Url::parse("http://atreader.localhost/local-shelf").unwrap()
+            )
+            .as_deref(),
+            Some("local")
+        );
+        // 在线站点首页、书架、正文均归属对应站点 id
+        assert_eq!(
+            site_id_for_url_with_plugins(
+                &plugins,
+                &tauri::Url::parse("https://www.duokan.com/pc/").unwrap()
+            )
+            .as_deref(),
+            Some("duokan")
+        );
+        assert_eq!(
+            site_id_for_url_with_plugins(
+                &plugins,
+                &tauri::Url::parse("https://weread.qq.com/web/reader/123").unwrap()
+            )
+            .as_deref(),
+            Some("weread")
+        );
+        // 第三方 OAuth 登录页等未知域名返回 None，交由调用方回退 lastSiteId
+        assert_eq!(
+            site_id_for_url_with_plugins(
+                &plugins,
+                &tauri::Url::parse("https://open.weixin.qq.com/connect/qrconnect").unwrap()
+            ),
+            None
+        );
     }
 }

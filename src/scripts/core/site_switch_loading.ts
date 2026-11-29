@@ -240,16 +240,40 @@ export const isStartupWindow = (
 export const startupWindowFromGlobal = (now: number = Date.now()): boolean =>
   isStartupWindow((window as { __ATREADER_BOOT__?: { launchedAt?: unknown } }).__ATREADER_BOOT__, now);
 
+const applyVeilContentScale = (
+  content: HTMLElement | null,
+  scale: number | undefined,
+): void => {
+  if (!content) return;
+  if (scale === undefined) {
+    content.style.visibility = 'hidden';
+    return;
+  }
+  content.style.zoom = Math.abs(scale - 1) > 0.01 ? String(scale) : '';
+  content.style.visibility = '';
+};
+
 /**
  * 同步铺上过场层并按 load + settleMs 淡出（maxMs 兜底）。
  * documentStart 时 <html> 可能尚未出现，DOM 就绪后再挂载（样式先行注入，
- * 与 utils.injectCSS 的无 head 兜底同构）。幂等：已存在则跳过。
+ * 与 utils.injectCSS 的无 head 兜底同构）。幂等：已存在时不重复建节点，
+ * 但仍按壳层最新参数同步持久标记与内容缩放（覆盖劫持页 reassert 与连续切站）。
  */
 export const showSiteSwitchLoading = (
   doc: Document = document,
   timing: SwitchLoadingTiming = {},
 ): void => {
-  if (doc.getElementById(OVERLAY_ID)) return;
+  const existing = doc.getElementById(OVERLAY_ID);
+  if (existing) {
+    if (timing.persistent) {
+      existing.dataset.persistent = '1';
+      existing.classList.remove('atreader-switch-loading-done');
+    }
+    if (timing.contentScale !== undefined) {
+      applyVeilContentScale(existing.querySelector<HTMLElement>('main'), timing.contentScale);
+    }
+    return;
+  }
   injectCSS(STYLE_ID, SWITCH_LOADING_CSS);
   // 根滚动条画在所有内容之上且 CSS 涂装打不赢站点样式：直接让它不存在，
   // 槽位用 padding 补偿（恢复时机 = 过场节点移除瞬间）
@@ -269,8 +293,8 @@ export const showSiteSwitchLoading = (
   let overlay: HTMLElement | null = null;
   const dismiss = (): void => {
     if (dismissed) return;
+    if (!overlay || overlay.dataset.persistent === '1') return;
     dismissed = true;
-    if (!overlay) return;
     overlay.classList.add('atreader-switch-loading-done');
     // 计时器必须用全局 setTimeout：happy-dom 的 defaultView 计时器与真实
     // 事件循环不连通；生产环境两者本就是同一个 window
@@ -309,13 +333,7 @@ export const showSiteSwitchLoading = (
     const content = overlayEl.querySelector<HTMLElement>('main');
     const scale = timing.contentScale
       ?? (view as unknown as { __ATREADER_VEIL_SCALE__?: number }).__ATREADER_VEIL_SCALE__;
-    if (content) {
-      if (scale === undefined) {
-        content.style.visibility = 'hidden';
-      } else if (Math.abs(scale - 1) > 0.01) {
-        content.style.zoom = String(scale);
-      }
-    }
+    applyVeilContentScale(content, scale);
     // 持久过场不安排 load/settle/maxMs 收场：由导航或壳层事件收口
     if (timing.persistent) return;
     // readyState 已 complete（注入晚于 load / 测试环境）直接进入稳定驻留

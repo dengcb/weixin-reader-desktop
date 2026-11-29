@@ -1,9 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::sync::atomic::{AtomicBool, Ordering};
-// AtomicU64 仅被 Windows 专属的 hover 唤出菜单栏世代计数使用
-#[cfg(target_os = "windows")]
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::{menu::MenuItemKind, AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 
 use crate::plugin_updates;
@@ -587,20 +584,80 @@ pub fn is_main_fullscreen(app: AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-#[tauri::command]
-/// 泛型化以便菜单 switch_to_site 在导航前同步调用（非 IPC 路径也复用）
-pub fn apply_site_zoom<R: Runtime>(app: AppHandle<R>, site_id: String) {
-    let settings = crate::settings::read_settings(&app)
-        .unwrap_or_else(|_| crate::settings::default_settings());
-    let zoom = settings
-        .get("sites")
-        .and_then(|s| s.get(&site_id))
-        .and_then(|s| s.get("zoom"))
-        .and_then(|z| z.as_f64())
-        .unwrap_or(1.0);
+/// 主窗口 WebView 当前实际生效缩放的单一权威记录（f64 位模式）。
+/// 所有修改主窗缩放的路径必须统一经过 `set_main_zoom`，过场层的反向抵消也统一
+/// 读取此处（而非猜测 `settings.global.lastSiteId`），保证任意时刻恒满足
+/// `actual_webview_zoom × veil_scale ≡ 1.0`。
+static CURRENT_MAIN_ZOOM_BITS: AtomicU64 = AtomicU64::new(1.0_f64.to_bits());
+
+fn sanitize_zoom(zoom: f64) -> f64 {
+    if zoom.is_finite() && zoom > 0.1 {
+        zoom
+    } else {
+        1.0
+    }
+}
+
+/// 读取主窗口 WebView 当前实际缩放（单一真相源）。
+pub fn current_main_zoom() -> f64 {
+    f64::from_bits(CURRENT_MAIN_ZOOM_BITS.load(Ordering::Acquire))
+}
+
+/// 统一写入主窗口 WebView 缩放并同步权威记录。
+pub fn set_main_zoom<R: Runtime>(app: &AppHandle<R>, zoom: f64) {
+    let zoom = sanitize_zoom(zoom);
+    CURRENT_MAIN_ZOOM_BITS.store(zoom.to_bits(), Ordering::Release);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_zoom(zoom);
     }
+}
+
+/// 读取设置中指定站点的目标缩放（缺省或非法值回退 1.0）。
+pub fn site_zoom_from_settings<R: Runtime>(app: &AppHandle<R>, site_id: &str) -> f64 {
+    let settings = crate::settings::read_settings(app)
+        .unwrap_or_else(|_| crate::settings::default_settings());
+    settings
+        .get("sites")
+        .and_then(|s| s.get(site_id))
+        .and_then(|s| s.get("zoom"))
+        .and_then(|z| z.as_f64())
+        .map(sanitize_zoom)
+        .unwrap_or(1.0)
+}
+
+/// 内部入口：按指定站点配置立即将主窗口 WebView 切到目标缩放。
+/// 仅在启动初始化或目标文档已 commit（`PageLoadEvent::Started`）时调用，
+/// 严禁在跨站导航发起前（旧页面仍在屏上时）提前切换缩放。
+pub fn apply_site_zoom_for_site<R: Runtime>(app: &AppHandle<R>, site_id: &str) {
+    let zoom = site_zoom_from_settings(app, site_id);
+    set_main_zoom(app, zoom);
+}
+
+#[tauri::command]
+/// 前端注入运行时初始化完成后的兜底同步入口（与文档起始的壳层同步幂等）。
+/// 切站博弈期间或主窗已落到其他站点时拒绝旧页迟到的 IPC，避免破坏过场缩放不变量。
+pub fn apply_site_zoom<R: Runtime>(app: AppHandle<R>, site_id: String) {
+    if crate::menu::site_switch_pending() {
+        log::debug!(
+            target: "bookstore",
+            "切站进行中，忽略旧页过期 apply_site_zoom({site_id})"
+        );
+        return;
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        if let Ok(url) = win.url() {
+            if let Some(actual_site) = crate::sites::site_id_for_url(&app, &url) {
+                if actual_site != site_id {
+                    log::debug!(
+                        target: "bookstore",
+                        "当前页面属于 {actual_site}，忽略过期 apply_site_zoom({site_id})"
+                    );
+                    return;
+                }
+            }
+        }
+    }
+    apply_site_zoom_for_site(&app, &site_id);
 }
 
 /// 沉浸标题栏：隐藏/恢复主窗口原生标题栏。**内部函数，不是 IPC 命令**——

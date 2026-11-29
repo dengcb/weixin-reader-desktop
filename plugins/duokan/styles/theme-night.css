@@ -1,0 +1,282 @@
+/*
+ * @foundation 阅读页系统深色模式（跟随 prefers-color-scheme: dark）
+ *
+ * 多看网页阅读器原生仅有浅色纸面（#fbfaf8）且正文文字通过 SVG <text fill="...">
+ * 逐字绘制，因此本文件仅作用于阅读页（html.atreader-duokan-reader / .m-reader /
+ * #horizontal_reader / #vertical_reader），绝不干预多看书城首页与已购书架页。
+ *
+ * 经 Rust 首绘样式快照（theme-night.css）在 documentStart 即可同步注入，深色系统
+ * 进页首帧即暗纸，不出现白纸闪烁。全屏封面/整页插图（.book_page_wrapper.fullscreen）
+ * 保持原貌，不改文字与图像配色。
+ */
+
+/* 仅阅读页声明双色系，让原生滚动条与表单控件同步适配系统明暗 */
+html.atreader-duokan-reader {
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  /* 外围画布：压暗为中性深灰并隐藏左下角 BETA 水印，与窗口暗底自然衔接 */
+  html.atreader-duokan-reader,
+  body#horizontal_reader,
+  body#vertical_reader {
+    color-scheme: dark;
+    background-color: #111214 !important;
+    background-image: none !important;
+  }
+
+  html.atreader-duokan-reader .g-doc,
+  #horizontal_reader .g-doc,
+  #vertical_reader .g-doc {
+    background-color: #111214 !important;
+    background-image: none !important;
+  }
+
+  /* 书页纸面：与外围保持柔和层次，护眼深炭纸色 */
+  .m-reader .wrap,
+  .m-reader .rd_cnt,
+  .m-reader .rd_cnt .book_page_wrapper,
+  #vertical_reader .m-reader .rd_cnt .book_page_wrapper,
+  #vertical_reader .m-reader .rd_header {
+    background-color: #1b1d1f !important;
+    background-image: none !important;
+  }
+
+  .m-reader .rd_cnt {
+    box-shadow: 0 0 60px rgba(0, 0, 0, 0.65) !important;
+  }
+
+  /* 竖排模式页间分割线 */
+  #vertical_reader .m-reader .rd_cnt .book_page_wrapper {
+    border-bottom: 1px dashed rgba(255, 255, 255, 0.1) !important;
+  }
+
+  .m-reader .book_page_wrapper .loading {
+    color: rgba(255, 255, 255, 0.45) !important;
+  }
+
+  /* 页眉与页脚：调低对比度，不与正文抢焦点 */
+  .m-reader .rd_header,
+  .m-reader .rd_header a,
+  .m-reader .rd_footer {
+    color: rgba(255, 255, 255, 0.38) !important;
+  }
+
+  .m-reader .rd_header a:hover {
+    color: #e88c4a !important;
+  }
+
+  /* 正文文字：多看默认用 SVG <text fill="rgba(...)"> 绘制，兼容回退为 <span>；
+     跳过 .fullscreen 封面/全屏插图页以免误伤封面排版 */
+  .m-reader .book_page_wrapper:not(.fullscreen) .book_page .text svg text {
+    fill: #d4d7dc !important;
+  }
+
+  .m-reader .book_page_wrapper:not(.fullscreen) .book_page .text span {
+    color: #d4d7dc !important;
+  }
+
+  /* 矢量线条、表格边框与引用底色块（Raphael .path）：反相保留原色相 */
+  .m-reader .book_page_wrapper:not(.fullscreen) .book_page .path {
+    filter: invert(1) hue-rotate(180deg);
+    opacity: 0.85;
+  }
+
+  /* 精装书浅色纸纹底图压暗，避免在深色纸面上露出亮斑 */
+  .m-reader .book_page_wrapper:not(.fullscreen) .book_page .background {
+    opacity: 0.12;
+  }
+
+  /* 正文插图柔化不反色；脚注角标（带 note-data）反相提亮以便在深底辨识 */
+  .m-reader .book_page_wrapper:not(.fullscreen) .book_page .image .image-clip:not([note-data]) img {
+    filter: brightness(0.88);
+  }
+
+  .m-reader .book_page_wrapper:not(.fullscreen) .book_page .image .image-clip[note-data] img {
+    filter: invert(0.85) hue-rotate(180deg);
+  }
+
+  /* 交互图片外框去白边 */
+  .m-reader .book_page_wrapper .image_outer_border {
+    border-color: rgba(255, 255, 255, 0.14) !important;
+  }
+
+  .m-reader .book_page_wrapper .image_border {
+    border-color: #242629 !important;
+  }
+
+  /* 右上角书签折角柔化 */
+  .m-reader .rd_mark {
+    opacity: 0.55;
+  }
+
+  /* 未隐藏时的右侧工具栏与竖排滚动条适配深底 */
+  .m-reader .rd_cntrl ul,
+  .m-reader .rd_cntrl li {
+    border-color: rgba(255, 255, 255, 0.12) !important;
+  }
+
+  .m-reader .rd_cntrl .btn span {
+    color: rgba(255, 255, 255, 0.55) !important;
+  }
+
+  .m-reader .rd_cntrl .btn span:hover {
+    color: #e88c4a !important;
+  }
+
+  .m-reader .rd_scroll {
+    background-color: #16181a !important;
+    border-left-color: rgba(255, 255, 255, 0.08) !important;
+  }
+
+  .m-reader .rd_scroll .btn {
+    background-color: #2c2f34 !important;
+    border-color: rgba(255, 255, 255, 0.12) !important;
+  }
+
+  .m-reader .rd_scroll .tips {
+    background-color: #242629 !important;
+    color: #d4d7dc !important;
+  }
+
+  /* 阅读结束页文字 */
+  .m-reader .rd_end,
+  .m-reader .rd_end .msg_txt {
+    color: #d4d7dc !important;
+  }
+
+  /* 侧边抽屉（目录 / 书签 / 笔记 / 评论） */
+  .m-reader .u-side-layer .container,
+  .m-reader .u-side-layer .container .track {
+    background-color: #202225 !important;
+    color: #d4d7dc !important;
+  }
+
+  .m-reader .u-side-layer .container .scroll {
+    background-color: rgba(255, 255, 255, 0.22) !important;
+  }
+
+  .m-reader .u-side-layer .title h1,
+  .m-reader .rd_dirct .nav-list li a,
+  .m-reader .rd_dirct .nav-list .active li a,
+  .m-reader .u-textlist .desc,
+  .m-reader .u-commlist .ttl a {
+    color: #d4d7dc !important;
+  }
+
+  .m-reader .rd_dirct .nav-list .active > a,
+  .m-reader .rd_dirct .nav-list li a:hover,
+  .m-reader .u-commlist .ttl a:hover {
+    color: #f08c42 !important;
+  }
+
+  .m-reader .rd_dirct .nav-list li a.disable,
+  .m-reader .rd_dirct .nav-list li span,
+  .m-reader .u-textlist .time,
+  .m-reader .u-textlist .page,
+  .m-reader .u-textlist .remark,
+  .m-reader .u-nullarea,
+  .m-reader .u-commlist .user,
+  .m-reader .u-commlist .w-sep,
+  .m-reader .u-commlist .u-comminfo,
+  .m-reader .u-commlist .no_comment,
+  .m-reader .m-comm .total {
+    color: rgba(255, 255, 255, 0.48) !important;
+  }
+
+  .m-reader .rd_dirct .nav-list li,
+  .m-reader .rd_dirct .nav-list .nav-list,
+  .m-reader .u-textlist dt,
+  .m-reader .u-commlist li,
+  .m-reader .u-nav-tab {
+    border-color: rgba(255, 255, 255, 0.1) !important;
+  }
+
+  .m-reader .u-textlist .ttl h3 {
+    background-color: #202225 !important;
+    color: rgba(255, 255, 255, 0.6) !important;
+  }
+
+  .m-reader .u-tab .tabnav,
+  .m-reader .u-tab .tabnav li {
+    border-color: rgba(255, 255, 255, 0.14) !important;
+    color: rgba(255, 255, 255, 0.65) !important;
+  }
+
+  .m-reader .u-tab .tabnav .active {
+    background-color: #2c2f34 !important;
+    color: #edf0f5 !important;
+  }
+
+  .m-reader .u-commlist .article {
+    color: rgba(255, 255, 255, 0.78) !important;
+  }
+
+  .m-reader .u-comm-reply,
+  .m-reader .m-comm-write .cnt,
+  .m-reader .m-comm-write textarea,
+  .m-reader .m-comm-write .u-txt {
+    background-color: #26282c !important;
+    border-color: rgba(255, 255, 255, 0.12) !important;
+    color: #d4d7dc !important;
+  }
+
+  .m-reader .u-nav-tab .crt span,
+  .m-reader .u-nav-tab .crt span:hover {
+    color: #edf0f5 !important;
+  }
+
+  .m-reader .u-btn {
+    background: #2b2e33 !important;
+    border-color: rgba(255, 255, 255, 0.16) !important;
+    color: #d4d7dc !important;
+    box-shadow: none !important;
+  }
+
+  /* 脚注、笔记与输入浮层 */
+  .m-reader .u-note,
+  .m-reader .u-note-1,
+  .m-reader .u-inputpanel,
+  html.atreader-duokan-reader .u-layer,
+  #horizontal_reader .u-layer,
+  #vertical_reader .u-layer {
+    background-color: #26282c !important;
+    border-color: rgba(255, 255, 255, 0.16) !important;
+    color: #d4d7dc !important;
+  }
+
+  .m-reader .u-note .arr .t0,
+  .m-reader .u-note-1 .arr .t0,
+  .m-reader .u-inputpanel .arr .t0 {
+    border-top-color: #26282c !important;
+  }
+
+  .m-reader .u-note .arr .t1,
+  .m-reader .u-note-1 .arr .t1,
+  .m-reader .u-inputpanel .arr .t1 {
+    border-top-color: rgba(255, 255, 255, 0.16) !important;
+  }
+
+  .m-reader .u-note .arr1 .t0,
+  .m-reader .u-note-1 .arr1 .t0,
+  .m-reader .u-inputpanel .arr1 .t0 {
+    border-bottom-color: #26282c !important;
+  }
+
+  .m-reader .u-note .arr1 .t1,
+  .m-reader .u-note-1 .arr1 .t1,
+  .m-reader .u-inputpanel .arr1 .t1 {
+    border-bottom-color: rgba(255, 255, 255, 0.16) !important;
+  }
+
+  .m-reader .u-inputpanel h2,
+  .m-reader .u-inputpanel .txt {
+    color: #d4d7dc !important;
+  }
+
+  .m-reader .u-inputpanel textarea {
+    background-color: #1b1d1f !important;
+    border-color: rgba(255, 255, 255, 0.14) !important;
+    color: #d4d7dc !important;
+  }
+}

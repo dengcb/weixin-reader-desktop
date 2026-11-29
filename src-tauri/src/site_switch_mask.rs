@@ -47,23 +47,32 @@ const CLEAN_VEIL_JS: &str = "(function(){\
 var n=document.getElementById('atreader-site-switch-loading');if(n)n.remove();\
 var sb=document.getElementById('atreader-site-switch-loading-scrollbar-style');if(sb)sb.remove();})();";
 
-/// 指定站点的缩放。过场内容要按它的倒数反向抵消，恒按 100% 呈现。
+/// 按 WebView 当前实际缩放计算过场内容反向抵消倍率，恒满足 `actual_zoom × scale == 1.0`。
 /// 页面自己测不到倍率：WKWebView 的 `outerWidth` 恒为 0，`devicePixelRatio`
 /// 也不含 pageZoom（实测 duokan 1.75 时 innerWidth 864 而 dpr 仍为 2）。
-fn site_zoom<R: Runtime>(app: &AppHandle<R>, site_id: &str) -> f64 {
-    let settings = crate::settings::read_settings(app)
-        .unwrap_or_else(|_| crate::settings::default_settings());
-    settings["sites"]
-        .get(site_id)
-        .and_then(|site| site.get("zoom"))
-        .and_then(serde_json::Value::as_f64)
-        .unwrap_or(1.0)
+pub(crate) fn inverse_scale(actual_zoom: f64) -> f64 {
+    let zoom = if actual_zoom.is_finite() && actual_zoom > 0.1 {
+        actual_zoom
+    } else {
+        1.0
+    };
+    1.0 / zoom
 }
 
-/// 过场内容的反向缩放。**预铺必须用旧站点的倍率**：调用方要在改写
-/// lastSiteId 之前取好，否则旧页面会按目标站的缩放被错误抵消。
-pub fn scale_for_site<R: Runtime>(app: &AppHandle<R>, site_id: &str) -> f64 {
-    1.0 / site_zoom(app, site_id).max(0.1)
+/// 接近 100% 时置空 CSS `zoom`（避免无谓的合成层与缩放舍入）。
+fn veil_zoom_css_value(scale: f64) -> String {
+    if (scale - 1.0).abs() <= 0.01 {
+        String::new()
+    } else {
+        scale.to_string()
+    }
+}
+
+/// 读取主窗 WebView 当前实际缩放并换算为过场内容反向抵消倍率。
+/// 预铺、劫持重铺、新文档揭示与手动缩放同步全部共用这一真相源，不猜测
+/// `settings.global.lastSiteId`，彻底消除快切、失败回退与跨站缩放错位。
+pub fn scale_for_current_webview() -> f64 {
+    inverse_scale(crate::commands::current_main_zoom())
 }
 
 /// 提交瞬间铺过场：eval 与随后的 navigate 走同一消息通道，先到先执行。
@@ -84,16 +93,10 @@ pub fn show<R: Runtime>(app: &AppHandle<R>, content_scale: f64) {
 
 /// 劫持页刚提交时的权威重断：重铺过场（用户全程只见过场）+ disarm 劫持页，
 /// 使其无法再发起竞争导航取消接下来的重发。
-/// 倍率必须按 **webview 当前实际缩放**（apply_site_zoom 已在导航前设成目标站）
-/// 抵消，而不是劫持页归属站的设置值——否则劫持页按目标缩放渲染、却被按归属站
-/// 缩放抵消，过场会整体缩小（实测 57%）。
+/// 目标站缩放尚未切换（只在权威目标文档 commit 时才切），此时 WebView 仍处于
+/// 原实际缩放下，直接按 `scale_for_current_webview()` 抵消，恒保持 100%。
 pub fn reassert<R: Runtime>(app: &AppHandle<R>) {
-    let settings = crate::settings::read_settings(app)
-        .unwrap_or_else(|_| crate::settings::default_settings());
-    let site_id = settings["global"]["lastSiteId"]
-        .as_str()
-        .unwrap_or("local");
-    let content_scale = scale_for_site(app, site_id);
+    let content_scale = scale_for_current_webview();
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
@@ -107,21 +110,40 @@ pub fn reassert<R: Runtime>(app: &AppHandle<R>) {
 /// 新文档起始时下发缩放抵消并揭示过场内容：既写全局（就绪层随后挂载时读），
 /// 也直接校正已挂载的节点——两种时序都覆盖。倍率为 1 也必须跑：就绪层在
 /// 倍率未到位前不画内容，靠这次 eval 揭示。
+/// 调用方（`lib.rs` `PageLoadEvent::Started`）须先调用
+/// `commands::apply_site_zoom_for_site` 切换目标站缩放，再调用本函数，
+/// 保证同一主线程队列中先 `SetZoom`、后 `EvaluateScript` 揭示，零错倍率帧。
 pub fn compensate_veil_zoom<R: Runtime>(app: &AppHandle<R>) {
-    let settings = crate::settings::read_settings(app)
-        .unwrap_or_else(|_| crate::settings::default_settings());
-    let site_id = settings["global"]["lastSiteId"]
-        .as_str()
-        .unwrap_or("local");
-    let scale = scale_for_site(app, site_id);
-    log::info!(target: "bookstore", "过场倍率下发 site={site_id} scale={scale}");
+    let actual_zoom = crate::commands::current_main_zoom();
+    let scale = inverse_scale(actual_zoom);
+    let zoom_css = veil_zoom_css_value(scale);
+    log::info!(
+        target: "bookstore",
+        "过场倍率下发 actual_zoom={actual_zoom} scale={scale}"
+    );
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
     let js = format!(
         "window.__ATREADER_VEIL_SCALE__={scale};\
          (function(){{var m=document.querySelector('{VEIL_CONTENT_SELECTOR}');\
-         if(m){{m.style.zoom='{scale}';m.style.visibility='';}}}})();"
+         if(m){{m.style.zoom='{zoom_css}';m.style.visibility='';}}}})();"
+    );
+    let _ = win.eval(&js);
+}
+
+/// 手动调整主窗缩放（⌘+/⌘-/⌘0）时同步已在屏过场的内容抵消倍率；
+/// 不触碰 `visibility`，避免提前揭示尚未就绪的新文档过场。
+pub fn sync_active_veil_zoom<R: Runtime>(app: &AppHandle<R>) {
+    let scale = scale_for_current_webview();
+    let zoom_css = veil_zoom_css_value(scale);
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let js = format!(
+        "window.__ATREADER_VEIL_SCALE__={scale};\
+         (function(){{var m=document.querySelector('{VEIL_CONTENT_SELECTOR}');\
+         if(m){{m.style.zoom='{zoom_css}';}}}})();"
     );
     let _ = win.eval(&js);
 }
@@ -248,5 +270,33 @@ pub fn remove_load_settled_hook() {
         let key: Id = msg_send![class!(NSString), stringWithUTF8String: b"loading\0".as_ptr()];
         let _: () = msg_send![observed, removeObserver: observer forKeyPath: key];
         let _: () = msg_send![observer, release];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inverse_scale_preserves_unit_product_for_all_zoom_levels() {
+        for zoom in [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0] {
+            let scale = inverse_scale(zoom);
+            assert!(
+                (zoom * scale - 1.0).abs() < 1e-12,
+                "zoom={zoom} scale={scale} 乘积应恒为 1.0"
+            );
+        }
+        // 非法缩放值统一安全回退为 1.0
+        for bad in [0.0, -1.0, 0.05, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(inverse_scale(bad), 1.0);
+        }
+    }
+
+    #[test]
+    fn veil_zoom_css_value_omits_zoom_near_100_percent() {
+        assert_eq!(veil_zoom_css_value(1.0), "");
+        assert_eq!(veil_zoom_css_value(1.005), "");
+        assert_eq!(veil_zoom_css_value(inverse_scale(1.75)), (1.0 / 1.75).to_string());
+        assert_eq!(veil_zoom_css_value(inverse_scale(0.5)), "2");
     }
 }

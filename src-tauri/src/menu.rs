@@ -425,8 +425,8 @@ fn build_recent_books_menu<R: Runtime>(
     Ok(menu)
 }
 
-/// 读取当前活跃站点 id（供书店菜单初始对勾），来自 settings.global.lastSiteId
-fn current_site_id<R: Runtime>(handle: &tauri::AppHandle<R>) -> String {
+/// 读取当前活跃站点 id（供书店菜单初始对勾与未知域名回退），来自 settings.global.lastSiteId
+pub(crate) fn current_site_id<R: Runtime>(handle: &tauri::AppHandle<R>) -> String {
     crate::settings::read_settings(handle)
         .unwrap_or_else(|_| crate::settings::default_settings())
         .get("global")
@@ -555,9 +555,9 @@ pub fn on_main_page_started<R: Runtime>(app: &tauri::AppHandle<R>, url: &tauri::
 pub fn switch_to_site<R: Runtime>(app: &tauri::AppHandle<R>, site_id: &str) {
     let current = current_site_id(app);
     let is_same_site = site_id == current;
-    // 预铺过场活在**旧页面**里，必须按旧站点的缩放抵消；lastSiteId 一旦改写
-    // 就取不到了，故在写入前定格。
-    let veil_scale = crate::site_switch_mask::scale_for_site(app, &current);
+    // 预铺过场活在**旧页面**里，且目标站缩放到新文档 commit 才切换，
+    // 直接按 WebView 当前实际缩放抵消（不猜 lastSiteId，连切与失败回退同样准确）。
+    let veil_scale = crate::site_switch_mask::scale_for_current_webview();
 
     // Rust 端直接写入 lastSiteId
     let _ = crate::settings::update_setting(app, "global.lastSiteId", serde_json::json!(site_id));
@@ -614,17 +614,21 @@ pub fn switch_to_site<R: Runtime>(app: &tauri::AppHandle<R>, site_id: &str) {
             // 离开本地：窗底复位中性暗色，在线站 commit 帧不残留本地纸色。
             let _ = win.set_background_color(Some(tauri::window::Color::from((26, 26, 26))));
             // 提交瞬间由壳层铺过场：最早可见，不依赖旧页面/新页面脚本。
+            // 严禁在此处提前修改 WebView 缩放：此时屏幕上仍是旧页面及其预铺过场，
+            // 提前切到目标站缩放会让旧页过场在等待响应期间按 target_zoom/old_zoom
+            // 瞬间闪缩或闪大（如多看 175% 切 100% 站缩成 57%、反向暴涨至 175%）。
+            // 目标站缩放推迟到 `PageLoadEvent::Started`（文档真正 commit）与
+            // `compensate_veil_zoom` 成对执行，保证全程 webview_zoom × veil_scale ≡ 1.0。
             crate::site_switch_mask::show(app, veil_scale);
-            // 目标站缩放在导航前设好（zoom 是 webview 级属性）：新文档首帧
-            // 即最终缩放，切换过场层不会在注入运行时中途 apply_site_zoom
-            // 时被整体放大/缩小一次。注入层的 apply_site_zoom 随后幂等重设。
-            crate::commands::apply_site_zoom(app.clone(), site_id.to_string());
             match url.parse::<tauri::Url>() {
                 Ok(u) => {
                     let _ = win.navigate(u);
                 }
                 Err(e) => {
-                    crate::site_switch_mask::hide(app);
+                    if let Ok(mut guard) = PENDING_SITE_SWITCH.lock() {
+                        *guard = None;
+                    }
+                    crate::site_switch_mask::reveal_old_page(app);
                     log::warn!(target: "bookstore", "Invalid URL '{}': {:?}", url, e);
                 }
             }
@@ -787,7 +791,7 @@ pub fn switch_to_local<R: Runtime>(app: &tauri::AppHandle<R>) {
         let (tb, nb) = local_bars_hidden(app);
         let nav_url = with_local_look(&url, theme, &paper, tb, nb);
         // 本地页面加载极快，过场只会一闪而过，切本地不铺过场。
-        crate::commands::apply_site_zoom(app.clone(), "local".to_string());
+        // 本地缩放延后至 PageLoadEvent::Started（本地文档 commit）应用，离开高缩放在线站时旧页不闪缩。
         let _ = win.navigate(nav_url);
     }
 }
@@ -1100,7 +1104,8 @@ pub fn handle_menu_action<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<()
                 let site_id = current_site_id(app);
                 let current = get_current_zoom(app, &site_id);
                 let next = next_zoom_level(current, true);
-                let _ = win.set_zoom(next);
+                crate::commands::set_main_zoom(app, next);
+                crate::site_switch_mask::sync_active_veil_zoom(app);
                 save_zoom(app, &site_id, next);
                 let pct = (next * 100.0).round() as i32;
                 let _ = win.emit("show-toast", format!("{}%", pct));
@@ -1111,7 +1116,8 @@ pub fn handle_menu_action<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<()
                 let site_id = current_site_id(app);
                 let current = get_current_zoom(app, &site_id);
                 let next = next_zoom_level(current, false);
-                let _ = win.set_zoom(next);
+                crate::commands::set_main_zoom(app, next);
+                crate::site_switch_mask::sync_active_veil_zoom(app);
                 save_zoom(app, &site_id, next);
                 let pct = (next * 100.0).round() as i32;
                 let _ = win.emit("show-toast", format!("{}%", pct));
@@ -1120,7 +1126,8 @@ pub fn handle_menu_action<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<()
         "zoom_reset" => {
             if let Some(win) = app.get_webview_window("main") {
                 let site_id = current_site_id(app);
-                let _ = win.set_zoom(1.0);
+                crate::commands::set_main_zoom(app, 1.0);
+                crate::site_switch_mask::sync_active_veil_zoom(app);
                 save_zoom(app, &site_id, 1.0);
                 let _ = win.emit("show-toast", "100%");
             }
@@ -1141,9 +1148,8 @@ pub fn handle_menu_action<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<()
             };
             log::info!(target: "bookstore", "bookstore_shelf: navigate {url}");
             if let Some(win) = app.get_webview_window("main") {
-                // 跨站导航外观复位与缩放预置，同 switch_to_site 的导航段
+                // 跨页外观复位；目标站缩放由 PageLoadEvent::Started 统一按落地 URL 应用
                 let _ = win.set_theme(None);
-                crate::commands::apply_site_zoom(app.clone(), site_id.clone());
                 match url.parse::<tauri::Url>() {
                     Ok(u) => {
                         let _ = win.navigate(u);

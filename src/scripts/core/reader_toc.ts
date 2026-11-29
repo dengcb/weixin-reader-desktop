@@ -168,6 +168,7 @@ const findTrigger = (siteId: string, doc: Document): HTMLElement | null => {
 const HIDE_TOOLBAR_STYLE_ID: Record<string, string> = {
   qidian: 'plugin-qidian-toolbar',
   qimao: 'plugin-qimao-toolbar',
+  duokan: 'plugin-duokan-toolbar',
 };
 
 interface ToolbarReveal {

@@ -333,9 +333,30 @@ describe('Tauri application contracts', () => {
     expect(menu).toContain('crate::site_switch_mask::reassert(app)');
     expect(mask).not.toContain('WebviewWindowBuilder');
     expect(menu).toContain('crate::site_switch_mask::show(app, veil_scale)');
-    // 预铺层按**旧站点**缩放抵消：必须在改写 lastSiteId 之前定格。
-    expect(menu.indexOf('scale_for_site(app, &current)'))
+    // 预铺层按 WebView 当前实际缩放抵消，且在改写 lastSiteId 之前定格。
+    expect(menu.indexOf('scale_for_current_webview()'))
       .toBeLessThan(menu.indexOf('"global.lastSiteId", serde_json::json!(site_id)'));
+    // 严禁在跨站导航发起前提前切换目标站缩放：旧页面与预铺过场在等待响应期间
+    // 必须保持原缩放，避免出现 target_zoom / old_zoom 闪缩（如 175%→100% 缩成 57%）或闪大。
+    const switchToSite = menu.slice(
+      menu.indexOf('pub fn switch_to_site'),
+      menu.indexOf('pub(crate) fn local_paper_color_for_url'),
+    );
+    expect(switchToSite).not.toContain('apply_site_zoom');
+    // 目标站缩放推迟到 PageLoadEvent::Started（文档 commit），且必须在
+    // compensate_veil_zoom 之前调用，确保同一主线程队列中先 SetZoom、后揭示过场。
+    const pageStartedBlock = lib.slice(
+      lib.indexOf('if payload.event() == PageLoadEvent::Started'),
+      lib.indexOf('if payload.event() != PageLoadEvent::Finished'),
+    );
+    expect(pageStartedBlock).toContain('commands::apply_site_zoom_for_site(');
+    expect(pageStartedBlock.indexOf('commands::apply_site_zoom_for_site('))
+      .toBeLessThan(pageStartedBlock.indexOf('site_switch_mask::compensate_veil_zoom('));
+    // reassert 与 compensate_veil_zoom 统一基于 WebView 当前实际缩放，不读设置猜站点。
+    expect(mask).toContain('commands::current_main_zoom()');
+    expect(mask).not.toContain('read_settings');
+    expect(menu).toContain('crate::commands::set_main_zoom(app,');
+    expect(menu).toContain('crate::site_switch_mask::sync_active_veil_zoom(app)');
     expect(lib).toContain('site_switch_mask::hide(window.app_handle())');
     const injectEntry = await readText('src/scripts/inject.ts');
     expect(injectEntry).toContain('__ATREADER_VEIL__');
@@ -422,6 +443,7 @@ describe('Tauri application contracts', () => {
     expect(cursorHider).toContain('attachEventToSameOriginIframes');
     expect(cursorHider).toContain('observeSameOriginPointerDocuments');
     expect(cursorHider).toContain('wxrd-hide-cursor');
+    expect(cursorHider).toContain('wxrd-cursor-veil');
 
     // 过场失败收口：macOS 导航失败不发 Finished，靠 loading KVO 落定（无计时器）。
     expect(mask).toContain('pub fn install_load_settled_hook');

@@ -221,4 +221,28 @@ describe('showSiteSwitchLoading', () => {
     expect(content?.style.zoom).toBe('');
     expect(content?.style.visibility).toBe('hidden');
   });
+
+  it('已存在隐藏态过场被壳层 reassert 接管时，升级持久层、同步倍率并揭示内容', async () => {
+    const view = window as unknown as { __ATREADER_VEIL_SCALE__?: number };
+    delete view.__ATREADER_VEIL_SCALE__;
+    // 模拟劫持页 documentStart 先挂载就绪过场（倍率未到位，处于隐藏态且排了收场计时器）
+    showSiteSwitchLoading(document, { settleMs: 10, maxMs: 30, probeGraceMs: 0 });
+    const first = root();
+    const content = first?.querySelector<HTMLElement>('main');
+    expect(content?.style.visibility).toBe('hidden');
+    // 壳层 reassert 按当前实际缩放 1.75 重铺持久过场：复用节点但立即揭示并写入 1/1.75
+    showSiteSwitchLoading(document, { persistent: true, contentScale: 1 / 1.75 });
+    expect(root()).toBe(first);
+    expect(first?.dataset.persistent).toBe('1');
+    expect(content?.style.zoom).toBe(String(1 / 1.75));
+    expect(content?.style.visibility).toBe('');
+    // 越过原非持久收场计时：升级为持久层后不得被原计时器误淡出
+    await new Promise(resolve => setTimeout(resolve, 120));
+    expect(root()).toBe(first);
+    expect(first?.classList.contains('atreader-switch-loading-done')).toBe(false);
+    // 再次刷新回 1.0 时应清空残留 zoom，避免历史反向缩放污染后续状态
+    showSiteSwitchLoading(document, { persistent: true, contentScale: 1 });
+    expect(content?.style.zoom).toBe('');
+    expect(content?.style.visibility).toBe('');
+  });
 });

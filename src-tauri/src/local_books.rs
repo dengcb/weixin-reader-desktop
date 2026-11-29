@@ -1308,11 +1308,11 @@ fn navigate_record<R: Runtime>(app: &AppHandle<R>, record: &LocalBookRecord) -> 
     let (theme, paper) = crate::menu::local_look(app, &url);
     let (tb, nb) = crate::menu::local_bars_hidden(app);
     let nav_url = crate::menu::with_local_look(&url, theme, &paper, tb, nb);
+    // 本地缩放由 PageLoadEvent::Started（本地阅读页 commit）按 URL 统一应用，
+    // 避免离开高缩放在线站时旧页面在导航提交前闪缩。
     window
         .navigate(nav_url)
         .map_err(|error| format!("无法打开本地图书：{error}"))?;
-    // 应用持久化的本地缩放（菜单 Cmd+=/-/0 在本地图书时写入 sites.local.zoom）
-    crate::commands::apply_site_zoom(app.clone(), "local".to_string());
     Ok(())
 }
 

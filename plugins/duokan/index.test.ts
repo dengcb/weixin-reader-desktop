@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, mock } from 'bun:test';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { PluginAPI, PluginManifest } from '../../src/scripts/core/plugin_types';
 import { DuokanPlugin } from './index';
 
@@ -6,17 +8,33 @@ interface ApiStub {
   api: PluginAPI;
   storageMap: Map<string, unknown>;
   settingsMap: Map<string, unknown>;
+  injectedStyles: Map<string, string>;
+  emitSettings: (patch: Record<string, unknown>) => void;
 }
 
-const createApi = (): ApiStub => {
+const DEFAULT_STYLE_FILES: Record<string, string> = {
+  'toolbar.css': '.m-reader .rd_other, .m-reader .rd_cntrl { display: none !important; }',
+  'theme-night.css': '@media (prefers-color-scheme: dark) { .m-reader .rd_cnt { background-color: #1b1d1f !important; } }',
+};
+
+const createApi = (
+  initialSettings: Record<string, unknown> = {},
+  styleFiles: Record<string, string> = DEFAULT_STYLE_FILES,
+): ApiStub => {
   const storageMap = new Map<string, unknown>();
-  const settingsMap = new Map<string, unknown>();
+  const settingsMap = new Map<string, unknown>(Object.entries(initialSettings));
+  const injectedStyles = new Map<string, string>();
+  const listeners = new Set<(settings: Record<string, unknown>) => void>();
   const api = {
     log: { debug() {}, info() {}, warn() {}, error() {} },
     style: {
-      inject() {},
-      remove() {},
-      getFile: () => '',
+      inject(id: string, css: string) {
+        injectedStyles.set(id, css);
+      },
+      remove(id: string) {
+        injectedStyles.delete(id);
+      },
+      getFile: (name: string) => styleFiles[name] ?? '',
     },
     storage: {
       get: async (key: string) => (storageMap.has(key) ? storageMap.get(key)! : null),
@@ -35,11 +53,21 @@ const createApi = (): ApiStub => {
         settingsMap.set(key, value);
       },
       getAll: () => Object.fromEntries(settingsMap),
-      subscribe: () => () => {},
+      subscribe: (listener: (settings: Record<string, unknown>) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
     },
     toast: { show() {} },
   } as unknown as PluginAPI;
-  return { api, storageMap, settingsMap };
+  const emitSettings = (patch: Record<string, unknown>): void => {
+    for (const [key, value] of Object.entries(patch)) {
+      settingsMap.set(key, value);
+    }
+    const snapshot = Object.fromEntries(settingsMap);
+    for (const listener of listeners) listener(snapshot);
+  };
+  return { api, storageMap, settingsMap, injectedStyles, emitSettings };
 };
 
 const withViewport = (width: number, height: number): void => {
@@ -63,26 +91,101 @@ const withManifestDomain = (plugin: DuokanPlugin, domain: string[]): void => {
 describe('DuokanPlugin', () => {
   afterEach(() => {
     history.replaceState({}, '', '/');
+    document.documentElement.className = '';
     document.body.id = '';
     document.body.replaceChildren();
     withViewport(1280, 720);
     sessionStorage.clear();
   });
 
-  it('清单契约：裸站 + 翻页桥接——仅声明 autoFlip', () => {
+  it('清单契约：声明隐藏工具栏、自动翻页与原生深浅接管', () => {
     const plugin = new DuokanPlugin();
     expect(plugin.manifest.id).toBe('duokan');
     expect(plugin.manifest.site?.domain).toEqual(['duokan.com']);
     expect(plugin.manifest.site?.homeUrl).toBe('https://www.duokan.com/pc/');
     expect(plugin.manifest.site?.readerPattern).toBe('/reader/www/app\\.html');
+    expect(plugin.manifest.capabilities.hideToolbar).toBe(true);
     expect(plugin.manifest.capabilities.autoFlip).toBe(true);
     expect(plugin.manifest.capabilities.nativeTheme).toBe(true);
     expect(plugin.manifest.capabilities.doubleColumn).toBeUndefined();
-    expect(plugin.manifest.capabilities.hideToolbar).toBeUndefined();
     expect(plugin.manifest.capabilities.chapterNav).toBeUndefined();
     expect(plugin.manifest.capabilities.progressTracker).toBeUndefined();
-    expect(plugin.getReaderMenuItems()).toEqual(['auto_flip']);
-    expect(plugin.getStyles()).toEqual({});
+    expect(plugin.getReaderMenuItems()).toEqual(['hide_toolbar', 'auto_flip']);
+    const { api } = createApi();
+    plugin.onLoad(api);
+    const styles = plugin.getStyles();
+    expect(styles.toolbar?.enabled).toBe(DEFAULT_STYLE_FILES['toolbar.css']);
+    expect(styles.custom?.nightTone).toBe(DEFAULT_STYLE_FILES['theme-night.css']);
+    plugin.onUnload();
+  });
+
+  it('隐藏工具栏与正文系统深色模式：仅在阅读页按开关与能力生效并在卸载时清理', () => {
+    history.replaceState({}, '', '/reader/www/app.html?id=ed873c9e');
+    const { api, injectedStyles, emitSettings } = createApi({ hideToolbar: false });
+    const plugin = new DuokanPlugin();
+    plugin.onLoad(api);
+
+    // 默认未开启隐藏工具栏：不注入 toolbar.css，但阅读页自动注入系统深色模式并挂根类
+    expect(document.documentElement.classList.contains('atreader-duokan-reader')).toBe(true);
+    expect(injectedStyles.has('toolbar')).toBe(false);
+    expect(injectedStyles.get('theme-night')).toBe(DEFAULT_STYLE_FILES['theme-night.css']);
+
+    // 开启「隐藏工具栏」：立即注入 toolbar.css；关闭后立即移除
+    emitSettings({ hideToolbar: true });
+    expect(injectedStyles.get('toolbar')).toBe(DEFAULT_STYLE_FILES['toolbar.css']);
+    emitSettings({ hideToolbar: false });
+    expect(injectedStyles.has('toolbar')).toBe(false);
+
+    // 卸载时清理全部样式与根类
+    emitSettings({ hideToolbar: true });
+    plugin.onUnload();
+    expect(injectedStyles.size).toBe(0);
+    expect(document.documentElement.classList.contains('atreader-duokan-reader')).toBe(false);
+  });
+
+  it('非阅读页（书城/书架）与禁用 hideToolbar 能力时不得注入阅读页样式', () => {
+    history.replaceState({}, '', '/pc/');
+    const homeApi = createApi({ hideToolbar: true });
+    const homePlugin = new DuokanPlugin();
+    homePlugin.onLoad(homeApi.api);
+    expect(homeApi.injectedStyles.size).toBe(0);
+    expect(document.documentElement.classList.contains('atreader-duokan-reader')).toBe(false);
+    homePlugin.onUnload();
+
+    history.replaceState({}, '', '/reader/www/app.html?id=ed873c9e');
+    const readerApi = createApi({ hideToolbar: true });
+    const disabledPlugin = new DuokanPlugin();
+    Object.defineProperty(disabledPlugin, 'manifest', {
+      value: {
+        ...disabledPlugin.manifest,
+        capabilities: { ...disabledPlugin.manifest.capabilities, hideToolbar: false },
+      },
+      configurable: true,
+    });
+    disabledPlugin.onLoad(readerApi.api);
+    expect(readerApi.injectedStyles.has('toolbar')).toBe(false);
+    expect(readerApi.injectedStyles.has('theme-night')).toBe(true);
+    disabledPlugin.onUnload();
+  });
+
+  it('样式表契约：toolbar.css 覆盖左右工具栏，theme-night.css 跟随系统深色且隔离在阅读页', async () => {
+    const dir = join(import.meta.dir, 'styles');
+    const [toolbarCss, nightCss] = await Promise.all([
+      readFile(join(dir, 'toolbar.css'), 'utf8'),
+      readFile(join(dir, 'theme-night.css'), 'utf8'),
+    ]);
+    expect(toolbarCss).toContain('.m-reader .rd_other');
+    expect(toolbarCss).toContain('.m-reader .rd_cntrl');
+    expect(toolbarCss).toContain('display: none !important');
+
+    expect(nightCss).toContain('html.atreader-duokan-reader');
+    expect(nightCss).toContain('color-scheme: light dark');
+    expect(nightCss).toContain('@media (prefers-color-scheme: dark)');
+    expect(nightCss).toContain('.m-reader .rd_cnt .book_page_wrapper');
+    expect(nightCss).toContain('.book_page_wrapper:not(.fullscreen) .book_page .text svg text');
+    expect(nightCss).toContain('.book_page_wrapper:not(.fullscreen) .book_page .image .image-clip[note-data] img');
+    // 绝不可裸写全局 html/body 背景规则，避免 boot_styles 在 /pc/ 书城页误伤非阅读页
+    expect(nightCss).not.toMatch(/^\s*(html|body)\s*\{/m);
   });
 
   it('域名匹配遵循 DNS label 后缀且不误匹配父串', () => {

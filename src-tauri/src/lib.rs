@@ -431,10 +431,9 @@ fn apply_plugin_update_navigation(app: &tauri::AppHandle) {
         PluginUpdateNavigation::LocalShelf => menu::switch_to_local(app),
         PluginUpdateNavigation::Online(target) => {
             // lastSiteId 往往已是目标站；switch_to_site 会当成「同站」而不导航。
-            let site_id = selected_startup_site_id(&settings).to_string();
+            // 目标站缩放由 PageLoadEvent::Started 在新文档 commit 时统一应用。
             if let Ok(parsed) = target.parse::<tauri::Url>() {
                 let _ = window.set_theme(None);
-                commands::apply_site_zoom(app.clone(), site_id);
                 let _ = window.navigate(parsed);
             }
         }
@@ -755,10 +754,17 @@ pub fn run() {
                         // 导航切换时兜底恢复光标，防止跨文档/跨进程跳转残留隐藏态。
                         commands::restore_cursor_on_app(window.app_handle());
                         // 文档起始校验切站落地：被旧页面劫持则按目标站重发导航（事件驱动）。
-                        // 已重发时这个 URL 不是权威目标，别按它预置沉浸（会闪一次错态）。
+                        // 已重发时这个 URL 不是权威目标，别按它预置沉浸或切缩放（会闪一次错态）。
                         if menu::on_main_page_started(window.app_handle(), payload.url()) {
                             return;
                         }
+                        // 目标文档已提交：在首绘揭示过场内容前切换到目标站点缩放，
+                        // 再紧接着下发过场反向抵消倍率，确保同一主线程队列中先 SetZoom、
+                        // 后 EvaluateScript，全程保持 webview_zoom × veil_scale ≡ 1.0。
+                        let target_site_id =
+                            crate::sites::site_id_for_url(window.app_handle(), payload.url())
+                                .unwrap_or_else(|| menu::current_site_id(window.app_handle()));
+                        commands::apply_site_zoom_for_site(window.app_handle(), &target_site_id);
                         // 首绘前预置沉浸，避免新文档先以原生标题栏画一帧、注入就绪后才消失的闪烁。
                         commands::set_immersive_title_bar(
                             window.app_handle().clone(),
@@ -840,20 +846,12 @@ pub fn run() {
                 let settings = settings::read_settings(app.handle())
                     .unwrap_or_else(|_| settings::default_settings());
                 let zoom = if is_local_page {
-                    settings.get("sites")
-                        .and_then(|s| s.get("local"))
-                        .and_then(|s| s.get("zoom"))
-                        .and_then(|z| z.as_f64())
-                        .unwrap_or(1.0)
+                    commands::site_zoom_from_settings(app.handle(), "local")
                 } else {
                     let site_id = selected_startup_site_id(&settings);
-                    settings.get("sites")
-                        .and_then(|s| s.get(site_id))
-                        .and_then(|s| s.get("zoom"))
-                        .and_then(|z| z.as_f64())
-                        .unwrap_or(1.0)
+                    commands::site_zoom_from_settings(app.handle(), site_id)
                 };
-                let _ = win.set_zoom(zoom);
+                commands::set_main_zoom(app.handle(), zoom);
             }
 
             // 安装 tracker 拦截规则（macOS 原生 WKContentRuleList；非 macOS 为空操作）

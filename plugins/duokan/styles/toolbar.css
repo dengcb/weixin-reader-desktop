@@ -1,0 +1,11 @@
+/*
+ * @capability hideToolbar
+ * [功能能力：隐藏工具栏]
+ * 「阅读 → 隐藏工具栏」开启时注入本文件。
+ * .rd_other 是左侧浮动按钮（查看图书详情 / 下载多看客户端），
+ * .rd_cntrl 是右侧浮动工具栏（全屏 / 阅读模式 / 目录 / 评论 / 翻页按钮）。
+ */
+.m-reader .rd_other,
+.m-reader .rd_cntrl {
+  display: none !important;
+}
