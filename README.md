@@ -4,7 +4,7 @@
 
 ### 🚀 艾特阅读 · 基于 Tauri v2 + Rust 的高性能多站点桌面阅读客户端
 
-**官方支持：微信读书 · 番茄小说 · 起点中文 · 七猫小说 · 掌阅 · 得到 · 多看 · Zread · 本地 TXT / EPUB / MOBI / PDF(文字版) 电子书**
+**官方支持：微信读书 · 番茄小说 · 起点 · 七猫 · 掌阅 · 多看 · 本地电子书**
 
 <p>
   <a href="https://github.com/dengcb/weixin-reader-desktop/releases"><img src="https://img.shields.io/badge/release-v2.3.0-orange?style=flat-square" alt="Release"></a>

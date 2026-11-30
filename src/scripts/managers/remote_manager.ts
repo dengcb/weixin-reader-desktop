@@ -183,6 +183,16 @@ export class RemoteManager {
       else if (e.code === 'Home') {
         handled = true;
       }
+      // Windows 菜单键（VK_APPS / ContextMenu）：功能由 remote-hid-button 的 menu 承载，
+      // 系统路径只拦截并开启 contextmenu 保护窗，防止 WebView2 弹出浏览器默认右键菜单。
+      else if (e.code === 'ContextMenu' || e.key === 'ContextMenu') {
+        this.lastMenuKeyAt = Date.now();
+        handled = true;
+      }
+      // macOS 电源键经 UserKeyMapping 映射为 F20 防息屏：未授辅助功能权限时的前端兜底拦截。
+      else if (e.code === 'F20' || e.key === 'F20') {
+        handled = true;
+      }
       // 小米遥控器菜单键：首个未知信号立即切换工具栏；后续重复信号只负责阻止默认右键菜单。
       else if (e.code === 'Unidentified' && e.keyCode === 0) {
         this.handleRemoteMenuSignal('system');
@@ -201,6 +211,13 @@ export class RemoteManager {
       if (!this.siteContext.isReaderPage) return;
       if (this.isRemoteMenuContextEvent(e)) {
         this.handleRemoteMenuSignal('system');
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
+      // Windows 菜单键触发的键盘 contextmenu（button=0 且非 Ctrl+点击）或 HID 菜单按住期，
+      // 一律拦截防弹浏览器原生右键菜单；真实鼠标右键（button=2）不受影响。
+      if (this.menuHidActive || (e.button === 0 && !e.ctrlKey)) {
         e.preventDefault();
         e.stopImmediatePropagation();
         return;
@@ -279,15 +296,11 @@ export class RemoteManager {
             settingsStore.update({ hideNavbar: !current.hideNavbar });
           });
         return;
-      // 电源：短按摸鱼（按下即触发）。长按不绑定：macOS 的 loginwindow 在
-      // HID 系统层对电源键按住 ~1 秒直接发起息屏，CGEventTap 都拦不住
-      // （2026-11-10 真机实证），按住交给系统与原生电源键行为一致；退出走
-      // ⌘Q / 应用菜单。
+      // 电源键已升格至 Rust 壳层 remote_actions 统一处理（短按摸鱼 / 长按 1 秒退出应用），
+      // 覆盖全页面与摸鱼隐藏态；此处不再响应，避免双触发。
       case 'power':
-        if (event.phase === 'press') {
-          invoke('toggle_stealth').catch(() => {});
-        }
-        return;    }
+        return;
+    }
     // 未绑定动作且系统路径也给不到的键：记日志便于后续映射（voice 留给三期 ATVV）。
     if (event.phase === 'press') {
       if (event.button === 'voice' || event.button.startsWith('usage_')) {

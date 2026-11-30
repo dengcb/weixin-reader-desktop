@@ -19,7 +19,9 @@ pub mod monitor;
 mod plugin_installer;
 pub mod plugin_manager;
 mod plugin_updates;
+mod power_key_guard;
 mod reading_progress;
+mod remote_actions;
 #[cfg(target_os = "macos")]
 mod remote_hid;
 mod remote_hid_windows;
@@ -941,11 +943,18 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             remote_hid::start(app.handle());
 
-            // 蓝牙遥控器 Raw Input 识别（Windows，零提权）：键盘通道增补
-            // TV/语音/媒体音量与 RC001 厂商键族；音量±/返回被 kbdhid 丢弃
-            // 不可得（见 remote_hid_windows.rs 模块注释）。
+            // 蓝牙遥控器 Raw Input + 前台轻量钩子识别（Windows，零提权）：
+            // 修复 BLE 路径匹配、支持消费页 0x0C/0x01，补通主页/菜单/语音键，
+            // 并在前景/摸鱼期轻量拦截 VK_SLEEP 与 F5。
             #[cfg(target_os = "windows")]
-            remote_hid_windows::start(app.handle());
+            {
+                let initial_focus = app
+                    .get_webview_window("main")
+                    .and_then(|win| win.is_focused().ok())
+                    .unwrap_or(true);
+                remote_hid_windows::set_main_window_focused(initial_focus);
+                remote_hid_windows::start(app.handle());
+            }
 
             // 网络错误或第三方页面永远不发送 Finished 时不能把用户永久困在启动页。
             // 正常路径通常在数百毫秒到数秒内由上面的稳定窗口提前揭示。
@@ -1103,6 +1112,9 @@ pub fn run() {
                     clear_auto_flip_active(app_handle.clone(), "Exit");
                     // 光标隐藏是进程级状态：退出前收回，不留给系统。
                     commands::restore_cursor();
+                    // 退出前还原 macOS 遥控器电源键防息屏映射与卸载 Windows 轻量键盘钩子。
+                    power_key_guard::restore();
+                    remote_hid_windows::stop();
                 }
                 // WindowEvent - monitor for destroyed/close events
                 tauri::RunEvent::WindowEvent { label, event, .. } => {
@@ -1132,9 +1144,14 @@ pub fn run() {
                         println!("[WindowEvent] Window '{}' destroyed", label);
                         clear_auto_flip_active(app_handle.clone(), "WindowEvent");
                         commands::restore_cursor_on_app(app_handle);
+                        remote_hid_windows::set_main_window_focused(false);
+                        power_key_guard::restore();
                     }
                     // 编辑器窗口获得焦点时显示编辑菜单，失去焦点时隐藏
                     if let tauri::WindowEvent::Focused(focused) = event {
+                        if label == "main" {
+                            remote_hid_windows::set_main_window_focused(focused);
+                        }
                         if focused {
                             menu_model::set_focused_window(Some(&label));
                             menu::set_edit_menu_visible(

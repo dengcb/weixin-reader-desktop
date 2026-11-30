@@ -429,21 +429,47 @@ describe('RemoteManager HID button contract', () => {
     manager.destroy();
   });
 
-  it('电源键短按摸鱼（按下即触发）；长按不绑定动作（macOS 系统层息屏，2026-11-10 实证）', async () => {
+  it('电源键已由 Rust 壳层统一承接（短按摸鱼 / 长按 1 秒退出），前端不再重复触发', async () => {
     const { manager } = createManager();
     (manager as any).siteContext.isReaderPage = false;
     emitHid('power', 'press');
     emitHid('power', 'release');
-    expect(tauriInvoke).toHaveBeenCalledWith('toggle_stealth', undefined);
-
-    // 长按：不再退出（按住交给系统息屏），只多一次按下触发
-    tauriInvoke.mockClear();
     emitHid('power', 'press');
     await new Promise((resolve) => setTimeout(resolve, 600));
     emitHid('power', 'release');
-    expect(tauriInvoke).toHaveBeenCalledTimes(1);
-    expect(tauriInvoke).toHaveBeenCalledWith('toggle_stealth', undefined);
+    expect(tauriInvoke).not.toHaveBeenCalledWith('toggle_stealth', undefined);
     expect(tauriInvoke).not.toHaveBeenCalledWith('quit_app', undefined);
+    manager.destroy();
+  });
+
+  it('拦截 Windows 菜单键（ContextMenu）与 macOS 防息屏 F20，避免弹默认右键菜单或蜂鸣', () => {
+    const { manager } = createManager();
+
+    const winMenuKey = new KeyboardEvent('keydown', {
+      key: 'ContextMenu',
+      code: 'ContextMenu',
+      keyCode: 93,
+      cancelable: true,
+    });
+    window.dispatchEvent(winMenuKey);
+    expect(winMenuKey.defaultPrevented).toBe(true);
+
+    // 键盘触发的 contextmenu（button=0）应被拦截，真实鼠标右键（button=2）不受影响
+    const kbContextMenu = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+    });
+    document.body.dispatchEvent(kbContextMenu);
+    expect(kbContextMenu.defaultPrevented).toBe(true);
+
+    const f20Key = new KeyboardEvent('keydown', {
+      key: 'F20',
+      code: 'F20',
+      cancelable: true,
+    });
+    window.dispatchEvent(f20Key);
+    expect(f20Key.defaultPrevented).toBe(true);
     manager.destroy();
   });
 

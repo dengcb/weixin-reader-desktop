@@ -175,6 +175,12 @@ pub fn set_title(window: WebviewWindow, title: String) {
     }
 }
 
+/// 查询当前是否处于摸鱼隐藏状态（供 Windows 遥控电源键钩子判定唤醒门禁）。
+#[allow(dead_code)]
+pub(crate) fn is_stealth_active() -> bool {
+    STEALTH_ACTIVE.load(Ordering::SeqCst)
+}
+
 /// 摸鱼键：切换窗口可见性
 /// 隐藏时：窗口不可见 + Windows 任务栏图标隐藏
 /// 恢复时：窗口可见 + 任务栏图标恢复 + 窗口获取焦点

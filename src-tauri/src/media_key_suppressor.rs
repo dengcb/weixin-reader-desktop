@@ -27,6 +27,12 @@ const KEY_UP: u32 = 11;
 const MENU_TAIL_MS: u64 = 250;
 /// 按住期间的键盘抑制上限：release 报文丢失时不至于长时间吞掉真实键盘输入。
 const MENU_HELD_CAP_MS: u64 = 3_000;
+/// 电源键映射为 F20 后的虚拟键码（macOS kVK_F20 = 90）与键码字段编号。
+const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
+const K_VK_F20: i64 = 90;
+/// 电源键松开后的抑制尾巴与按住上限（长按退出阈值为 1 秒，留足余量）。
+const POWER_TAIL_MS: u64 = 250;
+const POWER_HELD_CAP_MS: u64 = 5_000;
 /// kCGSessionEventTap
 const K_CG_SESSION_EVENT_TAP: u32 = 1;
 /// kCGHeadInsertEventTap
@@ -65,6 +71,7 @@ extern "C" {
         user_info: *mut c_void,
     ) -> CFMachPortRef;
     fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+    fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
 }
 
 // CFDictionaryCreate 在 remote_hid 中已用具体回调结构体声明；这里是同符号的
@@ -137,6 +144,8 @@ fn now_ms() -> u64 {
 static TAP_PORT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 /// 菜单键幻影右键抑制窗口截止时刻（now_ms 基准）。
 static MENU_SUPPRESS_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+/// 电源键（重映射为 F20）抑制窗口截止时刻（now_ms 基准）。
+static POWER_SUPPRESS_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 /// 禁 App Nap 的活动断言（NSProcessInfoActivity，返回值自带所有权，
 /// 存静态保持至进程退出，刻意不释放）。
 static NO_NAP_ACTIVITY: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -201,6 +210,16 @@ pub fn set_menu_key(held: bool) {
         ensure_started();
     } else {
         MENU_SUPPRESS_UNTIL_MS.store(now_ms() + MENU_TAIL_MS, Ordering::SeqCst);
+    }
+}
+
+/// 由 HID 层在电源键 press/release 时调用：吞掉重映射产生的 F20 键事件，避免系统蜂鸣。
+pub fn set_power_key(held: bool) {
+    if held {
+        POWER_SUPPRESS_UNTIL_MS.store(now_ms() + POWER_HELD_CAP_MS, Ordering::SeqCst);
+        ensure_started_if_trusted();
+    } else {
+        POWER_SUPPRESS_UNTIL_MS.store(now_ms() + POWER_TAIL_MS, Ordering::SeqCst);
     }
 }
 
@@ -314,6 +333,14 @@ unsafe extern "C" fn tap_callback(
     // contextmenu，页面拦截无效。故菜单键窗口内连键盘事件一起吞；窗口外照常。
     if matches!(event_type, RIGHT_MOUSE_DOWN | RIGHT_MOUSE_UP | KEY_DOWN | KEY_UP) {
         if now_ms() < MENU_SUPPRESS_UNTIL_MS.load(Ordering::SeqCst) {
+            return std::ptr::null_mut();
+        }
+        // 电源键经 UserKeyMapping 重映射为 F20（kVK_F20 = 90）：在电源键活动窗口内
+        // 精准吞掉 F20，避免触发系统提示音或页面默认行为，且不影响其它任何按键。
+        if matches!(event_type, KEY_DOWN | KEY_UP)
+            && now_ms() < POWER_SUPPRESS_UNTIL_MS.load(Ordering::SeqCst)
+            && CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) == K_VK_F20
+        {
             return std::ptr::null_mut();
         }
         return event;

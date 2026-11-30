@@ -1038,6 +1038,11 @@
         goTop();
         return;
       }
+      // macOS 电源键防息屏重映射为 F20 时的前端兜底拦截
+      if (event.code === 'F20' || event.key === 'F20') {
+        event.preventDefault();
+        return;
+      }
       if (event.key === 'Escape') {
         // 管理模式下先退出管理；搜索有关键词时先清搜索
         if (manageMode) {

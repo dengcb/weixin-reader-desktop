@@ -1642,8 +1642,8 @@ class LocalReader implements LocalReaderController {
   /**
    * 与远程站点同款 0.5s 长按分流：
    * 音量± 短按翻页 / 长按页面放大缩小，返回 长按恢复 100%（短按宽窄），
-   * 主页 长按回本地书架（短按的导航栏开关仍由系统键盘路径承担），
-   * 电源 短按摸鱼 / 长按退出应用。
+   * 主页 长按回本地书架（短按显隐导航栏同在此裁决）；
+   * 电源键已由 Rust 壳层 remote_actions 全局承接（短按摸鱼 / 长按 1 秒退出应用）。
    */
   private handleRemoteButtonHold(button: string, phase: 'press' | 'release'): void {
     const shortcutsEnabled = settingsStore.get().enableRemoteController !== false;
@@ -1689,13 +1689,7 @@ class LocalReader implements LocalReaderController {
           });
         return;
       case 'power':
-        // 摸鱼（短按即触发）。长按电源与 macOS 系统息屏语义冲突：loginwindow
-        // 在 HID 系统层直接按住计时息屏，应用层（含 CGEventTap）拦不住
-        // （2026-11-10 真机实证），故不绑定任何长按动作，按住交给系统息屏。
-        if (phase === 'press') {
-          localReaderLog('remote_action', { button, kind: 'short' });
-          void invoke('toggle_stealth').catch(() => {});
-        }
+        // 电源键已由 Rust 壳层 remote_actions 统一承接（短按摸鱼 / 长按 1 秒退出），此处不重复处理。
         return;
     }
   }
@@ -1750,6 +1744,12 @@ class LocalReader implements LocalReaderController {
       // 主页键：系统键盘路径只拦截（防默认滚动与短按双触发）；短按显隐
       // 导航栏、长按开书架统一由 HID 长按分流裁决（与站点侧 Home 处理一致）
       if (event.code === 'Home' || event.key === 'Home') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      // macOS 电源键防息屏重映射为 F20 时的前端兜底拦截
+      if (event.code === 'F20' || event.key === 'F20') {
         event.preventDefault();
         event.stopImmediatePropagation();
         return;

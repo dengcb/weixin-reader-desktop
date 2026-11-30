@@ -337,8 +337,8 @@ macOS 上小米遥控器的音量键、返回键、语音键不可用，是 macO
 | `back` | 0xF1 | **短按切换阅读区域宽/窄**（simulate_menu_click('reader_wide')，继承菜单门禁）；**长按页面恢复 100%**（同 ⌘0） | 短按菜单门禁，长按任意页面 |
 | `home` | 0x4A | **短按显隐顶部导航栏**（原系统键盘路径语义，系统路径只拦截不再触发）；**长按回默认页面**（菜单动作 bookstore_shelf：按全局「默认页面」设置回书城首页或书架，书架未配置回退首页；本地书由 local-reader 跳本地书架页——本地书屋无首页，不受设置影响） | 短按仅阅读页，长按任意页面 |
 | `tv` | 0x35 | **短按切下一个书城；长按呼出 Cmd+Tab 式书城浮层**（0.5 秒/项轮播，松开提交） | 任意页面 |
-| `power` | 0x66 | **短按摸鱼**（`toggle_stealth`，与 Cmd+` 同路径）。长按不绑定动作：macOS 的 loginwindow 在 HID 系统层对电源键按住 ~1 秒直接发起 Software Sleep 息屏，CGEventTap 拦不住（2026-11-10 实证：抑制器吞掉 keyDown 122 后仍在按下整 1 秒息屏），应用层无解；退出走 ⌘Q / 应用菜单 | 任意页面 |
-| `voice` | 0x3E | **按住语音翻页**（ATVV 收音 → 本机识别，与「语音翻页」开关解耦）；**短按切换「语音翻页」开关** | 当前仅 macOS（Windows 可经 WinRT GATT，尚未接入） |
+| `power` | 0x66 | **短按摸鱼**（`toggle_stealth`，与 Cmd+` 同路径）；**长按 1 秒退出应用**（`app.exit(0)`）。由 Rust 壳层 `remote_actions.rs` 全局承接（覆盖所有页面及摸鱼隐藏态）；macOS 经 `power_key_guard.rs` 对匹配 VID/PID 的遥控器应用设备级 `UserKeyMapping`（`0x700000066 → F20 0x70000006F`）绕开 `loginwindow` 长按 1 秒系统息屏，退出时精准恢复并保留其它键映射，`media_key_suppressor.rs` 与前端同步吞掉重映射产生的 `F20` | 任意页面（含摸鱼隐藏态） |
+| `voice` | 0x3E | **短按切换「语音翻页」开关**（macOS / Windows 均支持，经 `remote_actions.rs` 统一翻转）；**按住 ≥300ms 遥控器麦克风说话翻页**（ATVV 收音 → 本机识别，仅 macOS 二代 2 / 2 Pro） | 任意页面 |
 | `menu` | 0x65 | **短按显隐阅读工具栏；长按打开章节目录**（各书城原生目录 + 本地阅读器） | 仅阅读页 |
 
 - 长按分流为通用机制（`handleButtonHold`，RemoteManager 与 local-reader 同构）：按住 500ms 触发长按（仅一次），松开时长按未触发才执行短按；音量/返回的短按因此从「按下即触发」改为「松开时触发」（tap 间隔内不可感知），长按与短按互斥。
@@ -394,16 +394,15 @@ macOS 上小米遥控器的音量键、返回键、语音键不可用，是 macO
 - **无提权路径已被穷尽实测否决**：厂商 GATT 通知静默、GATT HID 特征 AccessDenied、用户态直读 HID 顶层集合被 Raw Input Manager 独占拒绝、Raw Input 注册厂商页零事件。音量±/返回（RC003 协议）在 Windows 不可得，维持文档边界。
 - SayAll 增强轨 = UAC Helper + **Frida Gadget 注入 WUDFHost.exe 报告层**（读/清空报告，实测通过）。本项目不做提权注入（杀软敏感、审计与签名成本远超阅读器收益）。
 
-### W1：零提权 Raw Input（`src-tauri/src/remote_hid_windows.rs`）
+### W1：零提权 Raw Input + 前台轻量钩子（`src-tauri/src/remote_hid_windows.rs`，2026-11-30 升级）
 
-- 专用线程 message-only 窗口 + `RegisterRawInputDevices`（键盘 TLC，`RIDEV_INPUTSINK | RIDEV_DEVNOTIFY`）。
-- `GetRawInputData` 解析 `RAWKEYBOARD`；`GetRawInputDeviceInfoW` 设备路径 VID/PID 归因（结果缓存）；`hDevice` 为空的事件（系统注入/遗留）忽略。
-- 增补按键（`button_for_keyboard`）：TV（VK_OEM_3 0xC0）、语音（F5 0x74）、媒体音量键（VK_VOLUME_UP/DOWN 0xAF/0xAE）、**RC001 系厂商键族**（VK 0xFF + 扫描码：0x6A 返回、0x30/0x2E 音量±、0x5E 电源——物理键盘不会产生 VK 0xFF，零原生副作用）。
-- 刻意不接：**VK_SLEEP**（RC003 电源形态，原生触发系统睡眠，接入即「按电源电脑睡眠」）；方向/OK/Home/菜单（WebView 键盘路径已处理，只增不改）；静音（无绑定动作）。
-- 副作用说明：F5 的页面刷新与未接入时的现状基线一致，接入只增加事件可见性；TV 的 `` ` `` 字符输入在阅读页无感。
-- 边沿状态机去自动重复；`WM_INPUT_DEVICE_CHANGE` 清归因缓存，设备移除时复位边沿状态防粘键。
-- 事件契约与 macOS 相同（`remote-hid-button` `{button, phase, usage}`），前端零改动。
-- 验证状态：VK 映射与边沿纯逻辑已单测（macOS 上运行）；`x86_64-pc-windows-msvc` cargo xwin check 通过；aarch64 本地交叉检查被既有工具链问题阻挡（ring 0.17 构建脚本与 cargo-xwin 的 `/imsvc` 参数注入不兼容，与本模块无关），由 CI 原生 Windows ARM64 构建验证；**运行时行为待 Windows 真机验收**。
+- 专用线程 message-only 窗口 + `RegisterRawInputDevices` 同时注册键盘 TLC（`0x01/0x06`）与消费页 TLC（`0x0C/0x01`），携带 `RIDEV_INPUTSINK | RIDEV_DEVNOTIFY`；配合 10 秒 `WM_TIMER` 设备在位定时审计，防蓝牙休眠唤醒漏发移除通知。
+- **BLE HOGP 路径修复（2026-11-30）**：`device_path_matches_xiaomi_remote` 同时匹配经典 USB/HID（`VID_2717` + `PID_32B8`）与 Windows BLE HOGP 实机格式（`DEV_VID&012717` / `DEV_VID&002717` + `PID&32B8`），修复此前仅匹配下划线格式导致 BLE 真机归因全漏的问题。
+- Raw Input 键盘通道增补按键（`button_for_keyboard`）：**主页（`VK_HOME 0x24`）、菜单（`VK_APPS 0x5D`）**、TV（`VK_OEM_3 0xC0`）、语音（`F5 0x74` 兜底）、媒体音量键（`VK_VOLUME_UP/DOWN 0xAF/0xAE`）、**RC001 系厂商键族**（`VK 0xFF` + 扫描码：0x6A 返回、0x30/0x2E 音量±、0x5E 电源）。方向/OK 沿用 DOM 键盘路径；消费页通道同步解析 Consumer Control 与紧凑报告。
+- **前景轻量 `WH_KEYBOARD_LL`（2026-11-30，零提权）**：仅在小米遥控器在位且主窗口聚焦时生效（`VK_SLEEP` 额外允许摸鱼隐藏态，便于恢复窗口或长按退出），离开应用或断开遥控器 100% 透传；拦截 `VK_SLEEP (0x5F)` 防电脑休眠并转 `remote_actions::handle_power_phase`（短按摸鱼 / 长按 1 秒退出），拦截 `VK_F5 (0x74)` 防 WebView2 刷新并转 `remote_actions::handle_voice_phase`（短按翻转本机麦克风语音翻页开关）。跳过全部 `LLKHF_INJECTED` 事件，并严格遵守「DOWN 全吞才吞 UP，任一 DOWN 泄漏则 UP 必放行」防粘键配对，应用退出时卸载钩子。
+- 电源键与语音键统一收口到跨平台壳层模块 `src-tauri/src/remote_actions.rs`；前端 `RemoteManager` 同步拦截 Windows `ContextMenu` 键与键盘触发的 `contextmenu`（`button === 0`），避免弹浏览器右键菜单且不影响鼠标右键。
+- 边沿状态机去自动重复；`WM_INPUT_DEVICE_CHANGE` 清归因缓存，设备移除或离位时复位边沿、配对状态与挂起的长按计时防粘键/误退出。
+- 验证状态：路径匹配 / VK 映射 / 消费页解析 / LL 钩子门禁与防粘键 / 边沿去重全量纯逻辑单测通过；`x86_64-pc-windows-msvc` `cargo-xwin check` 通过；**运行时行为待 Windows 真机验收**。
 
 ### Windows 语音可行性更正（2026-11-02）
 

@@ -27,25 +27,17 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::os::raw::{c_char, c_void};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 /// 主窗口消费的事件名：`listen("remote-hid-button")`。
 pub const BUTTON_EVENT: &str = "remote-hid-button";
 /// 日志 target，日志检索键。
 const TARGET: &str = "remote-hid";
-/// 语音键短按阈值：低于该时长视为单击（切换语音翻页开关），
-/// 达到该时长才启动 PTT。前 300ms 同时是按键爆破音，不送识别器。
-const VOICE_TAP_THRESHOLD_MS: u64 = 300;
-
-/// 语音键按下的代际：松开/新按下都会使旧计时器失效。
-static VOICE_PRESS_GENERATION: AtomicU64 = AtomicU64::new(0);
-static VOICE_PRESS_PENDING: AtomicBool = AtomicBool::new(false);
-static VOICE_PTT_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// 小米蓝牙语音遥控器（小米蓝牙遥控器 2 系列）USB Vendor ID。
 const XIAOMI_VENDOR_ID: i32 = 0x2717;
@@ -439,6 +431,8 @@ pub fn start(app: &AppHandle<Wry>) {
     if STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
+    // 启动时尝试对已连接的小米遥控器应用电源键防息屏映射（Keyboard Power → F20）。
+    crate::power_key_guard::apply();
     let access = unsafe { IOHIDCheckAccess(K_IOHID_REQUEST_TYPE_LISTEN_EVENT) };
     log::info!(target: TARGET, "输入监控权限状态 access={access}（0=已授权 1=拒绝 2=未决定）");
     if access != K_IOHID_ACCESS_TYPE_GRANTED {
@@ -739,6 +733,8 @@ unsafe extern "C" fn on_device_matched(
     }
     // 预先建立 ATVV 语音链路，并解除失联退避：语音键随时可临时收音。
     crate::remote_voice::on_remote_connected();
+    // 对该遥控器服务应用电源键防息屏映射（重连后会生成新服务，须再次应用）。
+    crate::power_key_guard::apply();
     // 已授权辅助功能时预先建立媒体键抑制 tap，避免首次按键漏吞系统音量。
     crate::media_key_suppressor::ensure_started_if_trusted();
     // 抑制竞速等待窗口按「遥控器在位」门禁（同一遥控器多个 HID 节点计数）。
@@ -766,8 +762,10 @@ unsafe extern "C" fn on_device_removed(
             state.voice_active = false;
         }
         crate::media_key_suppressor::set_volume_keys(false, false);
+        crate::media_key_suppressor::set_power_key(false);
         crate::media_key_suppressor::remote_device_removed();
-        cancel_pending_voice_press();
+        crate::remote_actions::cancel_pending_power_press();
+        crate::remote_actions::cancel_pending_voice_press();
         if let Ok(mut nodes) = ctx.nodes.lock() {
             if let Some(node) = nodes.remove(&(device as usize)) {
                 if node.opened {
@@ -870,67 +868,6 @@ unsafe extern "C" fn on_input_report(
     }
 }
 
-/// 语音键单击/长按分流：短按翻转「语音翻页」开关，长按启动 PTT。
-fn handle_voice_button(app: &AppHandle<Wry>, phase: &str) {
-    if phase == "press" {
-        let generation = VOICE_PRESS_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-        VOICE_PRESS_PENDING.store(true, Ordering::SeqCst);
-        VOICE_PTT_STARTED.store(false, Ordering::SeqCst);
-        let app = app.clone();
-        std::thread::spawn(move || {
-            // 前 300ms 是按键爆破音；短按在这里被松开事件取消，不会启动识别。
-            std::thread::sleep(Duration::from_millis(VOICE_TAP_THRESHOLD_MS));
-            if VOICE_PRESS_GENERATION.load(Ordering::SeqCst) != generation {
-                return;
-            }
-            VOICE_PTT_STARTED.store(true, Ordering::SeqCst);
-            crate::voice_turner::remote_voice_key_pressed(&app);
-        });
-        return;
-    }
-    if phase != "release" || !VOICE_PRESS_PENDING.swap(false, Ordering::SeqCst) {
-        return;
-    }
-    // 松开使仍在等待的计时器失效。
-    VOICE_PRESS_GENERATION.fetch_add(1, Ordering::SeqCst);
-    if VOICE_PTT_STARTED.swap(false, Ordering::SeqCst) {
-        return;
-    }
-    // 短按：后台翻转设置，避免在主 RunLoop 上做设置读写。
-    let app = app.clone();
-    std::thread::spawn(move || toggle_voice_page_turn(&app));
-}
-
-fn cancel_pending_voice_press() {
-    VOICE_PRESS_GENERATION.fetch_add(1, Ordering::SeqCst);
-    VOICE_PRESS_PENDING.store(false, Ordering::SeqCst);
-    VOICE_PTT_STARTED.store(false, Ordering::SeqCst);
-}
-
-fn toggle_voice_page_turn(app: &AppHandle<Wry>) {
-    let Ok(settings) = crate::settings::read_settings(app) else {
-        return;
-    };
-    let current = settings
-        .pointer("/global/voicePageTurn")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let next = !current;
-    if crate::settings::update_setting(app, "global.voicePageTurn", Value::Bool(next)).is_err() {
-        return;
-    }
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.emit(
-            "show-toast",
-            if next {
-                "🗣️ 语音打开"
-            } else {
-                "🙊 语音关闭"
-            },
-        );
-    }
-}
-
 fn context_ref<'a>(context: *mut c_void) -> Option<&'a HidContext> {
     if context.is_null() {
         None
@@ -949,7 +886,16 @@ fn emit_button_ref(ctx: &HidContext, button: ButtonRef, phase: &str) {
     };
     log::info!(target: TARGET, "按键 {name} {phase}");
     if name == "voice" {
-        handle_voice_button(&ctx.app, phase);
+        crate::remote_actions::handle_voice_phase(&ctx.app, phase);
+    }
+    // 电源键由壳层直接处理（短按摸鱼 / 长按 1 秒退出），并吞掉重映射后的 F20。
+    if name == "power" {
+        crate::media_key_suppressor::set_power_key(phase == "press");
+        if phase == "press" {
+            crate::power_key_guard::ensure_applied();
+        }
+        crate::remote_actions::handle_power_phase(&ctx.app, phase);
+        return;
     }
     // 菜单键伴随幻影右键：开启/收尾抑制窗口，防 WKWebView 默认上下文菜单。
     if name == "menu" {
