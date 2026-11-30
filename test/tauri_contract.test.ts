@@ -259,9 +259,15 @@ describe('Tauri application contracts', () => {
     expect(notices).toContain('78914aef4466eb960965702401634c2cb348e9b1');
     expect(license).toContain('Copyright (c) 2022 John Factotum');
 
-    const settingsScript = settings.match(/<script>([\s\S]*?)<\/script>/)?.[1];
-    expect(settingsScript).toBeDefined();
-    expect(() => new Function(settingsScript!)).not.toThrow();
+    const settingsScripts = [...settings.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
+    expect(settingsScripts.length).toBeGreaterThanOrEqual(2);
+    for (const script of settingsScripts) {
+      expect(() => new Function(script)).not.toThrow();
+    }
+    // 全部设置页共用唯一集中状态提示胶囊，禁止各子页各自放置分散的 save-status / pluginUpdateStatus
+    expect(settings.match(/id="saveStatus"/g)).toHaveLength(1);
+    expect(settings).not.toContain('class="save-status"');
+    expect(settings).not.toContain('id="pluginUpdateStatus"');
   });
 
   it('keeps immersive title bar and the bookstore switcher out of page control', async () => {
@@ -617,5 +623,62 @@ describe('Tauri application contracts', () => {
     ].map((m) => m[1]));
     expect(rustEmits.has('fullscreen-changed')).toBe(true);
     expect(tsListens.has('fullscreen-changed')).toBe(true);
+  });
+
+  it('keeps plugin architecture free of site-ID hardcodes, manifest duplication and stale boot snapshots', async () => {
+    const [
+      readerToc,
+      readingPercent,
+      commands,
+      lib,
+      settings,
+      bootSnapshot,
+      buildPlugin,
+      ci,
+      pluginIndexes,
+    ] = await Promise.all([
+      readText('src/scripts/core/reader_toc.ts'),
+      readText('src/scripts/managers/reading_percent_manager.ts'),
+      readText('src-tauri/src/commands.rs'),
+      readText('src-tauri/src/lib.rs'),
+      readText('src-tauri/src/settings.rs'),
+      readText('src-tauri/src/boot_snapshot.rs'),
+      readText('src/scripts/build_plugin.ts'),
+      readText('.github/workflows/ci.yml'),
+      Promise.all(
+        ['dedao', 'duokan', 'fanqie', 'ireader', 'qidian', 'qimao', 'weread', 'zread'].map(
+          async id => [id, await readText(`plugins/${id}/index.ts`)] as const,
+        ),
+      ),
+    ]);
+
+    // 1. 核心层与 Rust 壳不再硬编码外部站点 ID 分发
+    expect(readerToc).not.toContain('HIDE_TOOLBAR_STYLE_ID');
+    expect(readerToc).not.toContain('NATIVE_CLICK_SITES');
+    expect(readerToc).not.toContain('PANEL_HINT');
+    expect(readerToc).not.toContain('openQimaoDrawer');
+    expect(readingPercent).not.toContain('PLUGIN_HEADER_SELECTORS');
+    expect(readingPercent).toContain('getProgressHeader');
+    expect(readingPercent).toContain('progressHeaderSelector');
+    expect(commands).not.toContain('READER_BOOT_PLUGINS');
+    expect(commands).toContain('site.reader_boot');
+
+    // 2. 所有官方外部插件均以 manifest.json 为唯一真相源，无重复 *_RUNTIME_MANIFEST
+    for (const [id, source] of pluginIndexes) {
+      expect(source).toContain("import manifest from './manifest.json'");
+      expect(source).not.toMatch(/_RUNTIME_MANIFEST\b/);
+      expect(id.length).toBeGreaterThan(0);
+    }
+
+    // 3. 插件构建接入共享 WebKit 守卫、图标剥离，且 CI 强制运行 check:plugins
+    expect(buildPlugin).toContain('assertWebkitCompatible');
+    expect(buildPlugin).toContain('createStripManifestIconsPlugin');
+    expect(ci).toContain('bun run check:plugins');
+
+    // 4. 会话内 __ATREADER_BOOT__ 热刷新接入设置提交与 plugins-updated
+    expect(bootSnapshot).toContain('BOOT_SCRIPT_MARKER');
+    expect(bootSnapshot).toContain('pub fn refresh_main_boot_snapshot');
+    expect(lib).toContain('boot_snapshot::refresh_main_boot_snapshot');
+    expect(settings).toContain('crate::boot_snapshot::refresh_main_boot_snapshot');
   });
 });

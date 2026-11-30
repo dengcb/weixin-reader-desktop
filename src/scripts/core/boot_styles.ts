@@ -20,8 +20,10 @@
  * 未知存储键触发自刷新，整页预接管方案因此回退，见
  * qidian-site-injection-gotchas 记忆）；主题引导只写「站点本该自己写的」
  * DOM 属性，不触碰存储键。
- * 快照是应用启动时刻的设置；会话内改设置后由插件注入正确样式并移除引导，
- * 下一页面的引导快照在应用重启前保持启动时的值。
+ * 快照会在会话内设置变更或插件更新时由 Rust 壳热替换；同时在窗口挂载
+ * `window.__ATREADER_REAPPLY_BOOT__` 钩子，确保 Windows 平台上热替换后的
+ * 快照脚本即使排在 `inject.js` 之后执行，也能在同一 documentStart 阶段
+ * 立即重新应用最新首绘样式，插件就绪后由 `settleBootStyles()` 摘除钩子。
  */
 
 interface BootStyleEntry {
@@ -107,10 +109,21 @@ const applyPagedClass = (cls: string): void => {
 
 /** 主题引导观察器：找宿主阶段与防重置阶段共用；settle 时统一断开。 */
 let themeBootObserver: MutationObserver | null = null;
+/** 插件是否已完成接管；接管后忽略滞后的 __ATREADER_REAPPLY_BOOT__ 回调。 */
+let bootSettled = false;
 
 const stopThemeBoot = (): void => {
   themeBootObserver?.disconnect();
   themeBootObserver = null;
+};
+
+const clearBootStyleElements = (): void => {
+  stopThemeBoot();
+  try {
+    document.querySelectorAll(`style[id^="${BOOT_PREFIX}"]`).forEach(el => el.remove());
+  } catch {
+    /* ignore */
+  }
 };
 
 const readStoredThemeValue = (storageKey: string, valuePath: string): string | null => {
@@ -173,12 +186,13 @@ const applyThemeBoot = (boot: NonNullable<BootStyleEntry['bootTheme']>): void =>
   seekHost();
 };
 
-/**
- * documentStart 同步调用（先于任何 await）：按域名匹配站点插件，把设置
- * 开启且清单能力允许的导航/工具栏隐藏 CSS 在首绘前注入；MPA 分栏站点
- * 额外套用 reader/wide 引导与分栏类。
- */
-export const applyBootStyles = (): void => {
+type BootReapplyWindow = Window & {
+  __ATREADER_REAPPLY_BOOT__?: () => void;
+};
+
+const applyBootStylesInternal = (): void => {
+  // 重入前先清理已有引导样式与主题守卫，保证快照被热替换后不残留旧样式。
+  clearBootStyleElements();
   const snapshot = readSnapshot();
   const plugins = Array.isArray(snapshot?.plugins) ? snapshot!.plugins : [];
   if (plugins.length === 0) return;
@@ -195,7 +209,7 @@ export const applyBootStyles = (): void => {
     const siteSettings = snapshot?.siteSettings?.[entry.id] ?? {};
     const readerCss = typeof entry.styles?.reader === 'string' ? entry.styles.reader : '';
     const onReaderPage = matchesReaderPattern(entry.readerPattern);
-    // reader 引导三重门：快照带类名（Rust 允许列表）+ 当前是正文页 +
+    // reader 引导三重门：快照带类名（manifest.site.readerBoot）+ 当前是正文页 +
     // 双栏偏好开启（localStorage 实时值）。
     const readerBoot = readerCss.length > 0
       && typeof entry.pagedClass === 'string'
@@ -209,7 +223,7 @@ export const applyBootStyles = (): void => {
       ['reader', readerCss, readerBoot],
       ['wide', entry.styles?.wide, onReaderPage && siteSettings.readerWide === true],
       // 深色加深覆盖（theme-night.css）：与插件一致无条件注入——规则全部
-      // 锚定 [data-theme=dark]，非深色主题不匹配，首绘即最终深色。
+      // 锚定 [data-theme=dark] 或独立阅读页根类，非深色主题不匹配，首绘即最终深色。
       ['night', entry.styles?.night, true],
       [
         'navbar',
@@ -242,12 +256,34 @@ export const applyBootStyles = (): void => {
   }
 };
 
-/** 移除引导样式与主题守卫；幂等，之后由插件样式/站点 JS 接管。 */
-export const settleBootStyles = (): void => {
-  stopThemeBoot();
+const reapplyBootStyles = (): void => {
+  if (bootSettled) return;
+  applyBootStylesInternal();
+};
+
+/**
+ * documentStart 同步调用（先于任何 await）：按域名匹配站点插件，把设置
+ * 开启且清单能力允许的导航/工具栏隐藏 CSS 在首绘前注入；MPA 分栏站点
+ * 额外套用 reader/wide 引导与分栏类。同时挂载 `__ATREADER_REAPPLY_BOOT__`
+ * 供同阶段稍后到达的热刷新快照脚本重算。
+ */
+export const applyBootStyles = (): void => {
+  bootSettled = false;
   try {
-    document.querySelectorAll(`style[id^="${BOOT_PREFIX}"]`).forEach(el => el.remove());
+    (window as unknown as BootReapplyWindow).__ATREADER_REAPPLY_BOOT__ = reapplyBootStyles;
   } catch {
     /* ignore */
   }
+  applyBootStylesInternal();
+};
+
+/** 移除引导样式、主题守卫与重应用钩子；幂等，之后由插件样式/站点 JS 接管。 */
+export const settleBootStyles = (): void => {
+  bootSettled = true;
+  try {
+    delete (window as unknown as BootReapplyWindow).__ATREADER_REAPPLY_BOOT__;
+  } catch {
+    /* ignore */
+  }
+  clearBootStyleElements();
 };

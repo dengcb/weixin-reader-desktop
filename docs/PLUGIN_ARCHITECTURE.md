@@ -27,6 +27,8 @@ Rust
   ├─ SettingsRepository             设置锁、版本、原子持久化
   ├─ reading_progress.rs            独立 URL 滚动位置
   ├─ plugin_manager.rs              插件校验、安装、替换、卸载
+  ├─ boot_snapshot.rs               __ATREADER_BOOT__ 首绘快照与会话内热刷新
+  ├─ site_switch_mask.rs            内容层切站过场与缩放抵消
   ├─ commands.rs                    窗口受限 IPC
   └─ capability files               按窗口划分权限
 ```
@@ -54,8 +56,12 @@ Rust
 | `isDoubleColumn()` / `isAtBottom()` | 布局与滚动边界 |
 | `getWideModeCSS()` 等 | 样式能力 |
 | `getChapterProgress()` / `getBookProgress()` | 可选进度能力 |
+| `getProgressPanel()` / `getProgressHeader()` | 全书进度百分比徽章锚点（核心不再硬编码站点选择器） |
+| `openToc()` / `closeToc()` | 阅读页目录开合控制（优先由插件自管，核心仅做通用文本兜底） |
 | `onLoad()` / `onUnload()` | 生命周期 |
 | `styleOwner` | `manager` 或 `plugin`，避免重复注入 |
+
+**零站点 ID 硬编码原则**：核心运行时与 Rust 壳层不再按具体站点 ID 做分支判断——目录开合交由插件 `openToc()`/`closeToc()`（推荐通过 `plugins/shared/toc_controller.ts` 声明），进度标题行锚点读 `getProgressHeader()` 或 `manifest.site.progressHeaderSelector`，MPA 分栏首绘引导由 `manifest.site.readerBoot: true` 声明。
 
 ### 微信读书外部插件
 
@@ -262,6 +268,14 @@ URL 滚动位置不存进 settings：
 - `global.rememberSite` 决定启动站点；`global.lastPage` 决定恢复阅读页还是站点首页，两个开关互不依赖。
 - 离开阅读页时清除对应 `lastReaderUrl`；卸载插件不清配置或阅读位置。
 
+### 首绘引导快照与会话内热刷新
+
+整页改造型站点（隐藏导航/工具栏）与 MPA 整页切章分栏站点（`manifest.site.readerBoot: true` 且启用 `doubleColumn`）通过 Rust 壳生成的 `window.__ATREADER_BOOT__` 快照在 `documentStart` 提前套用目标形态，消除插件 IPC 加载前的首帧闪烁；插件加载完成后由 `settleBootStyles()` 移除引导样式并接管。
+
+- **独立脚本与哈希去重**：`src-tauri/src/boot_snapshot.rs` 将首绘快照拆分为独立初始化脚本（前缀标记 `/*__ATREADER_BOOT_SCRIPT__*/`），在 `settings.rs`（`patch_settings`、`update_setting`、`set_content_source_enabled`）及 `plugins-updated` 事件触发时调用 `refresh_main_boot_snapshot()`；快照内容哈希未变时直接短路，写入 `lastReaderUrl` 等无关字段零开销。
+- **macOS 热替换**：通过 `WKUserContentController` 保留原有 `userScripts` 顺序，原地替换带标记的 `WKUserScript`，不触碰 Tauri 内部脚本与 `inject.js`。
+- **Windows 热替换**：主窗口构建时先注入不可变 `launchedAt` 桩与 `inject.js`，完整快照经 `WebView2` `AddScriptToExecuteOnDocumentCreated` 注册，热刷新时按代数序号移除旧脚本并注册新脚本；前端 `src/scripts/core/boot_styles.ts` 挂载 `window.__ATREADER_REAPPLY_BOOT__` 供同阶段晚到的快照脚本清理旧样式并即时重算，`settleBootStyles()` 时摘除钩子。
+
 ## Capability 边界
 
 | Capability | 窗口 | 能力 |
@@ -282,7 +296,7 @@ URL 滚动位置不存进 settings：
 
 - **沉浸标题栏**：`commands::set_immersive_title_bar` 是内部函数，**不注册为 IPC 命令**（无 permission、不在任何 capability）。有效态只由 `commands::immersive_hidden_for_url` 按「URL 命中阅读站（`sites::reader_site_id_for_url`）+ 该站 `hideNavbar` + 全局 `immersiveTitleBar`」算出，触发点只有两处：`on_page_load(Started)`（首绘前设定，消除切站闪标题栏）与设置写入后的 `sync_immersive_title_bar`；同值幂等短路，高频设置写入不会反复重设装饰/刷日志。前端 `TitleBarManager` 只订阅 `immersive-title-bar-changed` 做 Windows 碰顶控件，并在初始化时用**只读命令** `get_immersive_title_bar` 向壳层问一次当前态（广播早于页面监听注册，只订阅会漏首帧），不得反向设置、不得自行判定。
 - **书城浮层**：`bookstore_switcher_window` 管理一个**独立 WebviewWindow**（label `bookstore-switcher`，加载应用自有 `bookstore-switcher.html`）。⌘/Ctrl+L 是**原生菜单快捷键**（`show_bookstore_switcher` 菜单项），站点丢焦点也能唤起；遥控 TV **长按判定在 Rust**（`handle_tv_phase`），只有短按事件才转给页面切下一站。窗口**按需创建**（`ensure_window`）：冷启动后第一次长按 TV 也能弹出来。收起只有一套权威：提交走 `hide`（交还主窗焦点），失焦/取消走 `dismiss`（不抢焦点，避免打断设置窗）；`switch_bookstore_by_index` 只在**浮层自身提交**（`from_switcher`）时收起它。浮层内**只有松开修饰键自身才提交**，方向键/Tab 浏览与回车提交后的 keyup 不得再切一次站。macOS 上壳层显式 `makeKeyAndOrderFront` + 设 WKWebView 第一响应者，保证无边框浮层能拿到键盘。
-- **切站过场**：`site_switch_mask` 在 `win.navigate()` **前**由壳层 `eval` 调页面挂点 `__ATREADER_VEIL__.show()` 铺遮罩（inject.ts 在协议守卫前挂载，本地页同样可用），时机与显隐全归壳层，页面没有唤起/收起它的命令。遮罩活在**内容层**而非独立窗口——原生标题栏、红绿灯与窗口圆角天然画在它上面（独立窗口永远压在 chrome 之上，会盖出方角矩形并挡住系统按钮）。收口只有事件路径：导航成功则旧上下文连同遮罩销毁、新文档 documentStart 的就绪层接力到首绘；导航失败由 `install_load_settled_hook`（`WKWebView.loading` KVO，macOS 上 wry 失败不发 Finished）调 hide 撤掉，**无计时器兜底**。预铺层带 `persistent` 标记，`dismissPersistentSiteSwitchLoading` 只撤它、不误撤新文档就绪层。过场内容按 `outerWidth/innerWidth` 测出站点缩放并反向抵消，恒按 100% 呈现。切本地不铺（本地加载极快）；本地阅读器自己的加载层默认隐藏、超过宽限才浮现，快开不闪。
+- **切站过场**：`site_switch_mask` 在 `win.navigate()` **前**由壳层 `eval` 调页面挂点 `__ATREADER_VEIL__.show()` 铺遮罩（inject.ts 在协议守卫前挂载，本地页同样可用），时机与显隐全归壳层，页面没有唤起/收起它的命令。遮罩活在**内容层**而非独立窗口——原生标题栏、红绿灯与窗口圆角天然画在它上面（独立窗口永远压在 chrome 之上，会盖出方角矩形并挡住系统按钮）。收口只有事件路径：导航成功则旧上下文连同遮罩销毁、新文档 documentStart 的就绪层接力到首绘；导航失败由 `install_load_settled_hook`（`WKWebView.loading` KVO，macOS 上 wry 失败不发 Finished）调 hide 撤掉，**无计时器兜底**。预铺层带 `persistent` 标记，`dismissPersistentSiteSwitchLoading` 只撤它、不误撤新文档就绪层。过场内容反向抵消倍率统一以壳层记录的主 WebView 当前实际缩放（`commands::current_main_zoom()`）为唯一真相源，恒满足 `actual_zoom × veil_scale ≡ 1.0`；目标站点缩放延后至 `PageLoadEvent::Started` 紧接 `compensate_veil_zoom` 之前切换，消除跨缩放比切站瞬间缩小的闪烁。切本地不铺（本地加载极快）；本地阅读器自己的加载层默认隐藏、超过宽限才浮现，快开不闪。
 - **切站权威不被旧页劫持**：受限书页（多看）会自我跳转取消壳层刚发起的导航。提交前与浮层唤起时（主窗失焦前）壳层 eval `DISARM_JS`：捕获拦 pagehide/beforeunload/unload/visibilitychange/blur/freeze/popstate/hashchange、清已武装定时器并禁再武装、停 rAF、废 history 导航与 window.open；原函数存 `__ATREADER_ORIG__`，露出旧页时 `REARM_JS` 原样恢复。**注入不能 100% 干掉劫持**：实测残留向量是「已在途的权限查询请求回调」触发的跳转（延迟约 15s、落地恒为当前 URL），在途 XHR 的 onload 不受 JS 废函数影响。因此保证层是权威重断：`on_main_page_started` 发现落地非目标站时 `reassert`（按劫持页归属站缩放重铺过场 + disarm 它）再 `run_on_main_thread` 排队重发——在 didCommitNavigation 回调里同步 loadRequest 会被 WebKit 吞掉。实测劫持 1~2 次、1~2 秒内落地目标站，用户全程只见过场、不会停死。
 - **几何不持久化**：`bookstore-switcher` 在 `tauri_plugin_window_state` 的 denylist 里（同 `settings`/`startup`）——它的尺寸位置每次由代码算出，回放旧记录会在换显示器/缩放比时覆盖代码几何。
 
@@ -293,13 +307,17 @@ URL 滚动位置不存进 settings：
 ```bash
 bun run build:plugin <pluginId>
 bun run build:plugin:all
+bun run check:plugins
+bun run dev:plugin <pluginId>   # 开发期一键编译并原子热同步到本机插件目录（支持 --all）
 bun run typecheck
-bun test
+bun test --isolate
 bun run check:ipc
 bun run build
 ```
 
-外部插件源码优先放在 `plugins/<id>/`，`.atrd` 构建产物直接输出到 `plugins/` 根目录（`plugins/<id>.atrd`，随仓库分发；`release/`、`dist/` 均被 gitignore，产物不落子目录）。内置插件构建产物位于 `release/plugins/`。`plugins/shared/`（分页器、阅读入口看门狗）供外部插件复用。
+外部插件源码优先放在 `plugins/<id>/`，`.atrd` 构建产物直接输出到 `plugins/` 根目录（`plugins/<id>.atrd`，随仓库分发；`release/`、`dist/` 均被 gitignore，产物不落子目录）。内置插件构建产物位于 `release/plugins/`。`plugins/shared/` 提供跨插件公共基座与组件：`web_plugin_base.ts`（`BaseWebPlugin`）、`toc_controller.ts`（声明式目录控制器 `createTocController`）、`column_paginator.ts`（双栏分页器）与 `reader_entry_watchdog.ts`（阅读入口看门狗）。
+
+所有官方外部插件以 `manifest.json` 为唯一清单真相源（`import manifest from './manifest.json'`）。`src/scripts/build_plugin.ts` 在编译期自动剥离内联进 `plugin.js` 的 Base64 图标字段（安装包内 `manifest.json` 仍保留完整图标），同时执行源码契约检查与共享 WebKit 兼容守卫（`scripts/webkit-guard.ts`）；`bun run check:plugins` 已接入 CI 门禁，确保源码契约、WebKit 基线以及 `.atrd` / `plugins/index.json` 三方一致。
 
 构建产物 `plugin.js` 保留可读格式，便于在应用内「代码编辑」中直接维护；编辑器按已安装包的真实代码文件和 CSS 文件动态生成标签，避免保存不会生效的影子文件。
 

@@ -52,7 +52,13 @@ plugins/example-reader/
    └─ navbar.css
 ```
 
-`.atrd` 产物输出到 `plugins/` 根目录（见 §11），不在插件目录内维护构建产物。`plugins/shared/` 提供跨插件复用模块（CSS Columns 分页器 `column_paginator`、阅读入口看门狗 `reader_entry_watchdog`），新插件的双栏分页优先复用而不是重写。
+`.atrd` 产物输出到 `plugins/` 根目录（见 §11），不在插件目录内维护构建产物。`plugins/shared/` 提供跨插件复用模块：
+
+- `web_plugin_base.ts`（`BaseWebPlugin`）：统一实现域名匹配、阅读页/首页判定、进度标题行锚点读取、样式注入与清理、合成左右方向键翻页与目录控制器透传；
+- `toc_controller.ts`（`createTocController`）：声明式章节目录开合控制器，支持 `click`（含临时揭示隐藏工具栏）、`drawer-css`（CSS `:hover` 抽屉）与 `always-open` 三种模式；
+- `column_paginator.ts`（CSS Columns 双栏分页器）与 `reader_entry_watchdog.ts`（阅读入口失速看门狗）。
+
+新插件优先继承 `BaseWebPlugin` 并复用共享模块，直接 `import manifest from './manifest.json'` 作为唯一真相源（构建脚本会自动剥离内嵌的 Base64 图标字段，无需手写双份 runtime manifest）。
 
 构建后的 `.atrd` 是 ZIP 容器，运行时核心结构为：
 
@@ -103,8 +109,10 @@ example-reader.atrd
 - `site.domain` 填域名，不包含路径。
 - `site.homeUrl` 必须是 HTTP(S) 完整地址。
 - `site.readerPattern` 必须非空，并能区分阅读页与首页。
+- `site.readerBoot`（可选，布尔值）：仅整页导航（MPA）型分栏站点设为 `true`，壳层会将其 `reader.css` / `wide.css` 纳入首绘引导快照，消除切章单栏闪双栏。
+- `site.progressHeaderSelector`（可选，CSS 选择器）：阅读页标题行选择器，全书进度百分比徽章会优先挂到该元素右端。
 - 已安装 Manifest 是运行时能力开关的权威来源，会覆盖插件代码内用于开发的默认 Manifest。
-- 外部插件构建时会写入 `builtin: false`，不要依赖源码中的 `builtin` 值判断运行环境。
+- 外部插件源码 `manifest.json` 不得声明 `builtin: true`（构建体检会直接报错拦截）。
 
 Manifest 还支持 `autoFlip`、`hideCursor`、`remoteControl`、`nativeTheme` 等能力。其中 `nativeTheme: true` 声明站点原生支持系统深浅色自适应：壳层不再为该站点注入强制反色滤镜和非阅读页背景兜底，深浅模式完全交给站点自身机制（如 zread 使用 next-themes 跟随系统）。未声明时壳层维持历史兜底行为，老插件不受影响。本文重点说明插件编辑器当前展示的六项站点能力。
 
@@ -219,22 +227,33 @@ Manifest 还支持 `autoFlip`、`hideCursor`、`remoteControl`、`nativeTheme` �
 
 ## 6. 插件代码基本结构
 
+推荐继承共享基座 `BaseWebPlugin`（内置域名 DNS 边界匹配、阅读页/首页判定、进度标题行读取、样式文件注入/清理与合成方向键翻页），并使用 `createTocController` 声明章节目录开合策略：
+
 ```ts
+import manifest from './manifest.json';
 import type {
   PluginAPI,
   PluginManifest,
   PluginStyles,
-  ReaderPlugin,
 } from '../../src/scripts/core/plugin_types';
-import manifestJson from './manifest.json';
+import { BaseWebPlugin } from '../shared/web_plugin_base';
+import { createTocController } from '../shared/toc_controller';
 
-// 开发期读取源码 Manifest；安装后仍以安装包中保存的 Manifest 为准。
-const manifest = manifestJson as PluginManifest;
+export class ExamplePlugin extends BaseWebPlugin {
+  protected override readonly tocController = createTocController({
+    mode: 'click',
+    siteId: 'example-reader',
+    triggerSelectors: ['button.catalog'],
+    panelSelector: '.catalog-panel',
+  });
 
-class ExamplePlugin implements ReaderPlugin {
-  readonly manifest = manifest;
-  private api: PluginAPI | null = null;
   private cleanupFunctions: Array<() => void> = [];
+
+  constructor() {
+    // 直接导入源码 manifest.json 作为唯一真相源；构建期自动剥离 Base64 图标，
+    // 安装后运行时仍以安装包中保存的 manifest.json 为准。
+    super(manifest as PluginManifest);
+  }
 
   onLoad(api: PluginAPI): void {
     this.api = api;
@@ -246,31 +265,37 @@ class ExamplePlugin implements ReaderPlugin {
   }
 
   onUnload(): void {
+    this.closeToc();
     this.cleanupFunctions.forEach(cleanup => cleanup());
     this.cleanupFunctions = [];
+    this.removeStyleFiles(['wide', 'toolbar']);
     this.api = null;
   }
 
-  isReaderPage(): boolean {
-    return location.pathname.includes('/reader/');
+  nextPage(): void {
+    this.dispatchArrowKey('ArrowRight');
   }
 
-  isHomePage(): boolean {
-    return location.pathname === '/';
+  prevPage(): void {
+    this.dispatchArrowKey('ArrowLeft');
   }
 
-  matchesDomain(): boolean {
-    return location.hostname === 'example.com';
+  override getStyles(): PluginStyles {
+    return {
+      wideMode: { enabled: this.getStyleFile('wide.css'), disabled: '' },
+      toolbar: { enabled: this.getStyleFile('toolbar.css'), disabled: '' },
+    };
   }
 
-  nextPage(): void {}
-  prevPage(): void {}
-
-  getStyles(): PluginStyles {
-    return {};
+  private applySettings(settings: Record<string, unknown>): void {
+    if (!this.isReaderPage()) {
+      this.removeStyleFiles(['wide', 'toolbar']);
+      return;
+    }
+    const styles = this.getStyles();
+    this.applyStyleFile('wide', styles.wideMode?.enabled ?? '', settings.readerWide === true);
+    this.applyStyleFile('toolbar', styles.toolbar?.enabled ?? '', settings.hideToolbar === true);
   }
-
-  private applySettings(_settings: Record<string, unknown>): void {}
 }
 
 export default ExamplePlugin;
@@ -497,9 +522,21 @@ unzip -l plugins/example-reader.atrd
 设置 → 内容与扩展 → 从文件安装扩展…
 ```
 
-安装后的桌面版也可以直接双击 `.atrd`。应用会先展示网站图标、插件 ID、版本、作者、接管域名、来源文件和冲突信息，用户确认后才会安装；成功后安装窗口会自动关闭。`weread` 与 `weread.qq.com` 属于内置微信读书，不能被外部插件占用；不同插件也不能声明相同或父子重叠的域名。相同外部插件 ID 只允许在明确确认后整体覆盖。
+安装后的桌面版也可以直接双击 `.atrd`。应用会先展示网站图标、插件 ID、版本、作者、接管域名、来源文件和冲突信息，用户确认后才会安装；成功后安装窗口会自动关闭。`local` 与本地协议域名由壳保留，不能被外部插件占用；微信读书已作为官方外部插件 `weread.atrd` 分发，与其他在线来源共用域名冲突检查。不同插件不能声明相同或父子重叠的域名；相同外部插件 ID 只允许在明确确认后整体覆盖。
 
-外部插件的已安装副本不会因为仓库源码变化而自动更新。测试新版本前，需要重新构建并重新安装新的 `.atrd`。建议更新 Manifest 版本号，让用户能够辨认正在测试的版本。
+外部插件的已安装副本不会因为仓库源码变化而自动更新。日常开发调样式或交互时，可使用一键热同步跳过打包和确认窗：
+
+```bash
+bun run dev:plugin example-reader   # 编译并原子同步到本机已安装插件目录
+bun run dev:plugin --all            # 同步全部官方外部插件
+```
+
+同步后在运行中的艾特阅读里刷新页面或重新切入对应书城即可生效。发布前运行体检脚本验证源码契约、WebKit（Safari 15.x）兼容性以及 `.atrd` / `plugins/index.json` 一致性：
+
+```bash
+bun run build:plugin example-reader
+bun run check:plugins
+```
 
 安装器的主要限制：
 

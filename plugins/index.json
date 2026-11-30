@@ -1,34 +1,34 @@
 {
   "dedao": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "atrd": "/plugins/dedao.atrd"
   },
   "duokan": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "atrd": "/plugins/duokan.atrd"
   },
   "fanqie": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "atrd": "/plugins/fanqie.atrd"
   },
   "ireader": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "atrd": "/plugins/ireader.atrd"
   },
   "qidian": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "atrd": "/plugins/qidian.atrd"
   },
   "qimao": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "atrd": "/plugins/qimao.atrd"
   },
   "weread": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "atrd": "/plugins/weread.atrd"
   },
   "zread": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "atrd": "/plugins/zread.atrd"
   }
 }

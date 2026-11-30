@@ -40,6 +40,7 @@ class PluginSiteRuntime implements ReaderSiteRuntime {
   openToc() { return this.plugin.openToc?.(); }
   closeToc() { return this.plugin.closeToc?.(); }
   get getProgressPanel() { return this.plugin.getProgressPanel?.bind(this.plugin); }
+  get getProgressHeader() { return this.plugin.getProgressHeader?.bind(this.plugin); }
   get getProgressInset() { return this.plugin.getProgressInset?.bind(this.plugin); }
   clickNextChapter() { this.plugin.clickNextChapter?.(); }
   private readonly effectiveManifest: PluginManifest;

@@ -1,6 +1,6 @@
 [package]
 name = "weixin-reader"
-version = "2.2.6"
+version = "2.3.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -54,6 +54,7 @@ objc2-core-bluetooth = { version = "0.3", features = ["CBCentralManager", "CBPer
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 windows = { version = "0.62", features = ["Media_SpeechRecognition", "Devices_Bluetooth", "Devices_Bluetooth_GenericAttributeProfile", "Devices_Enumeration", "Foundation", "Foundation_Collections", "Storage_Streams", "Security_Cryptography", "Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_WinRT", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
+webview2-com = "0.38"
 wasapi = "0.24"
 windows-future = "0.3"
 windows-collections = "0.3"

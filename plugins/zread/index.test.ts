@@ -86,8 +86,9 @@ describe('ZreadPlugin', () => {
     }
   });
 
-  it('根路径是首页', () => {
+  it('根路径是首页且书架页指向 https://zread.ai/library', () => {
     const plugin = new ZreadPlugin();
+    expect(plugin.manifest.site?.shelf).toBe('https://zread.ai/library');
     history.replaceState({}, '', '/');
     expect(plugin.isHomePage()).toBe(true);
     history.replaceState({}, '', '/d2lang/d2');

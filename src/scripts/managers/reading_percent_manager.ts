@@ -23,13 +23,6 @@ const RETRY_INTERVAL_MS = 300;
 type AnchorMode = 'navbar' | 'panel' | 'header' | 'fixed';
 interface Anchor { parent: HTMLElement; mode: AnchorMode }
 
-// 各插件正文标题行元素：徽章挂其右端，与标题行同水平线（对齐微信读书/本地）。
-const PLUGIN_HEADER_SELECTORS: Record<string, string> = {
-  fanqie: '.muye-reader-box-header',
-  qimao: '.chapter-detail-wrap-info',
-  qidian: '.chapter-wrapper .print',
-};
-
 export class ReadingPercentManager extends BaseManager {
   private siteContext: SiteContext;
   private badge: HTMLElement | null = null;
@@ -126,8 +119,12 @@ export class ReadingPercentManager extends BaseManager {
       const parent = runtime.getProgressPanel();
       return parent ? { parent, mode: 'panel' } : null;
     }
-    const selector = PLUGIN_HEADER_SELECTORS[siteId];
-    const header = selector ? document.querySelector<HTMLElement>(selector) : null;
+    const headerFromRuntime = runtime?.getProgressHeader?.();
+    if (headerFromRuntime && headerFromRuntime.getBoundingClientRect().width > 0) {
+      return { parent: headerFromRuntime, mode: 'header' };
+    }
+    const headerSelector = runtime?.manifest.site?.progressHeaderSelector;
+    const header = headerSelector ? document.querySelector<HTMLElement>(headerSelector) : null;
     if (header && header.getBoundingClientRect().width > 0) {
       return { parent: header, mode: 'header' };
     }
@@ -171,8 +168,9 @@ export class ReadingPercentManager extends BaseManager {
       badge.style.cssText = `${base}position:absolute;top:${top}px;right:${inset}px;z-index:9999;`;
     } else if (mode === 'header') {
       // 插件标题行：挂其右端，右边距镜像标题行左内边距。
-      if (getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
-      const inset = Math.round(parseFloat(getComputedStyle(parent).paddingLeft) || 16);
+      const parentStyle = window.getComputedStyle(parent);
+      if (parentStyle.position === 'static') parent.style.position = 'relative';
+      const inset = Math.round(parseFloat(parentStyle.paddingLeft) || 16);
       const parentRect = parent.getBoundingClientRect();
       // 矮头部（独立标题行）垂直居中；高容器（含整章正文）对齐内部标题子元素。
       let vertical = 'top:50%;transform:translateY(-50%);';

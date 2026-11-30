@@ -314,4 +314,55 @@ describe('boot styles 首绘主题引导', () => {
 
     expect(document.getElementById('atreader-boot-night')?.textContent).toBe(NIGHT_CSS);
   });
+
+  it('挂载 __ATREADER_REAPPLY_BOOT__ 支持热替换快照在同阶段重算，settle 后摘除钩子', () => {
+    // 模拟 Windows：inject.js 先执行时仅有 launchedAt 桩，无插件快照
+    setSnapshot({ launchedAt: 123456 });
+    applyBootStyles();
+    expect(document.getElementById('atreader-boot-navbar')).toBeNull();
+
+    const win = window as unknown as { __ATREADER_REAPPLY_BOOT__?: () => void };
+    expect(typeof win.__ATREADER_REAPPLY_BOOT__).toBe('function');
+
+    // 紧接着同一 documentStart 阶段热替换后的快照到达并回调重应用钩子
+    setSnapshot({
+      launchedAt: 123456,
+      siteSettings: { demo: { hideNavbar: true, hideToolbar: true } },
+      plugins: [
+        {
+          id: 'demo',
+          domains: ['example.com'],
+          capabilities: { hideNavbar: true, hideToolbar: true },
+          styles: { navbar: NAVBAR_CSS, toolbar: TOOLBAR_CSS },
+        },
+      ],
+    });
+    win.__ATREADER_REAPPLY_BOOT__!();
+    expect(document.getElementById('atreader-boot-navbar')?.textContent).toBe(NAVBAR_CSS);
+    expect(document.getElementById('atreader-boot-toolbar')?.textContent).toBe(TOOLBAR_CSS);
+
+    // 若新快照关闭了 hideToolbar，再次重应用必须清掉旧的 toolbar 引导样式
+    setSnapshot({
+      launchedAt: 123456,
+      siteSettings: { demo: { hideNavbar: true, hideToolbar: false } },
+      plugins: [
+        {
+          id: 'demo',
+          domains: ['example.com'],
+          capabilities: { hideNavbar: true, hideToolbar: true },
+          styles: { navbar: NAVBAR_CSS, toolbar: TOOLBAR_CSS },
+        },
+      ],
+    });
+    win.__ATREADER_REAPPLY_BOOT__!();
+    expect(document.getElementById('atreader-boot-navbar')?.textContent).toBe(NAVBAR_CSS);
+    expect(document.getElementById('atreader-boot-toolbar')).toBeNull();
+
+    // 插件接管 settle 后摘除钩子，即便残留引用被误调也不再注入引导样式
+    const staleHook = win.__ATREADER_REAPPLY_BOOT__!;
+    settleBootStyles();
+    expect(win.__ATREADER_REAPPLY_BOOT__).toBeUndefined();
+    staleHook();
+    expect(document.getElementById('atreader-boot-navbar')).toBeNull();
+  });
 });

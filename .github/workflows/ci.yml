@@ -45,6 +45,7 @@ jobs:
           bun run typecheck
           bun test --isolate
           bun run check:ipc
+          bun run check:plugins
           bun run build
           git diff --exit-code -- src/scripts/inject.js
 

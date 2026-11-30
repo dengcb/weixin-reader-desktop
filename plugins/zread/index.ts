@@ -10,12 +10,14 @@
  * 另含网关 504 错误页的自动重载自愈（源站冷启动间歇性超时，刷新必成功）。
  */
 
+import manifest from './manifest.json';
 import type {
   PluginAPI,
   PluginManifest,
   PluginStyles,
-  ReaderPlugin,
 } from '../../src/scripts/core/plugin_types';
+import { BaseWebPlugin } from '../shared/web_plugin_base';
+import { createTocController } from '../shared/toc_controller';
 
 /// 阅读页 = 仓库 Wiki 页（/{owner}/{repo}[/…-slug]）。
 /// 排除站点自身的单段应用页与保留首段（trending/library/mcp/cli/subscription/private）。
@@ -24,7 +26,6 @@ const READER_PAGE_PATTERN =
   /^\/(?!(?:trending|library|mcp|cli|subscription|private)(?:\/|$))[^/]+\/[^/]+/;
 
 const STYLE_IDS = ['navbar', 'toolbar'] as const;
-type StyleId = (typeof STYLE_IDS)[number];
 
 /// 504 自愈参数：zread 源站（Cloudflare → Next.js SSR）冷启动时网关约 10 秒
 /// 即切 504，而手动刷新必命中热源站成功。自动重载等价于用户手动刷新。
@@ -34,38 +35,17 @@ const RETRY_WINDOW_MS = 30_000;
 const RETRY_DELAY_MS = 1_500;
 const RETRY_MAX = 2;
 
-// 运行时代码中不内联 manifest 的 base64 图标，避免插件编辑器顶部出现超长数据行。
-const ZREAD_RUNTIME_MANIFEST: PluginManifest = {
-  id: 'zread',
-  name: 'Zread',
-  version: '1.0.0',
-  description: 'Zread（zread.ai）深度 Wiki 阅读增强：沉浸模式、隐藏导航栏与滚动翻页',
-  author: '艾特阅读团队',
-  homepage: 'https://github.com/dengcb/weixin-reader-desktop',
-  sourceType: 'web',
-  renderMode: 'webview',
-  site: {
-    domain: ['zread.ai'],
-    homeUrl: 'https://zread.ai/',
-    readerPattern: '/',
-  },
-  capabilities: {
-    hideToolbar: true,
-    hideNavbar: true,
-    hideCursor: true,
-    nativeTheme: true,
-    // 滚动翻页走遥控器/菜单的上一页/下一页（nextPage = 上下滚动一屏）。
-    autoFlip: true,
-    // 章节切换：按左侧章节树的顺序跳上一章/下一章。
-    chapterNav: true,
-  },
-};
+export class ZreadPlugin extends BaseWebPlugin {
+  protected override readonly tocController = createTocController({
+    mode: 'always-open',
+    activeItemSelector: 'a[aria-current="page"], nav a.active, aside a.active',
+  });
 
-export class ZreadPlugin implements ReaderPlugin {
-  readonly manifest = ZREAD_RUNTIME_MANIFEST;
-
-  private api: PluginAPI | null = null;
   private cleanupFunctions: Array<() => void> = [];
+
+  constructor() {
+    super(manifest as PluginManifest);
+  }
 
   onLoad(api: PluginAPI): void {
     this.api = api;
@@ -96,24 +76,9 @@ export class ZreadPlugin implements ReaderPlugin {
     this.api = null;
   }
 
-  isReaderPage(): boolean {
+  /*! @capability progressTracker [能力 4/4：进度追踪] 由壳层按 manifest 声明记录并恢复 Zread 阅读页位置（lastReaderUrl）。 */
+  override isReaderPage(): boolean {
     return READER_PAGE_PATTERN.test(window.location.pathname);
-  }
-
-  isHomePage(): boolean {
-    const pathname = window.location.pathname;
-    return pathname === '/' || pathname === '';
-  }
-
-  matchesDomain(): boolean {
-    const hostname = window.location.hostname;
-    const domains = Array.isArray(this.manifest.site?.domain)
-      ? this.manifest.site.domain
-      : [this.manifest.site?.domain];
-    return domains.some(domain =>
-      typeof domain === 'string'
-      && (hostname === domain || hostname.endsWith(`.${domain}`))
-    );
   }
 
   nextPage(): void {
@@ -130,7 +95,7 @@ export class ZreadPlugin implements ReaderPlugin {
   }
 
   /*!
-   * @capability chapterNav [能力 3/3：章节切换]
+   * @capability chapterNav [能力 3/4：章节切换]
    * 左侧章节树就是按阅读顺序排列的章节链接表（href 形如
    * /<owner>/<repo>/<slug>，与 READER_PAGE_PATTERN 同源、首段排除保留词）。
    * 当前章 = href 与 pathname 完全一致的条目；根 Wiki 页（/owner/repo，
@@ -184,14 +149,14 @@ export class ZreadPlugin implements ReaderPlugin {
     return true;
   }
 
-  getStyles(): PluginStyles {
+  override getStyles(): PluginStyles {
     return {
       toolbar: {
-        enabled: this.api?.style.getFile('toolbar.css') ?? '',
+        enabled: this.getStyleFile('toolbar.css'),
         disabled: '',
       },
       navbar: {
-        enabled: this.api?.style.getFile('navbar.css') ?? '',
+        enabled: this.getStyleFile('navbar.css'),
         disabled: '',
       },
     };
@@ -204,31 +169,19 @@ export class ZreadPlugin implements ReaderPlugin {
   private applySettings(settings: Record<string, unknown>): void {
     if (!this.api) return;
     if (!this.isReaderPage()) {
-      for (const id of STYLE_IDS) {
-        this.api.style.remove(id);
-      }
+      this.removeStyleFiles(STYLE_IDS);
       return;
     }
 
-    /*! @capability hideNavbar [能力 2/3：隐藏导航栏] 菜单状态与清单能力同时开启才注入 navbar.css。 */
+    /*! @capability hideNavbar [能力 2/4：隐藏导航栏] 菜单状态与清单能力同时开启才注入 navbar.css。 */
     const hideNavbar = settings.hideNavbar === true
       && this.manifest.capabilities.hideNavbar === true;
-    /*! @capability hideToolbar [能力 1/3：隐藏工具栏] 菜单状态与清单能力同时开启才注入 toolbar.css（左右两栏沉浸模式）。 */
+    /*! @capability hideToolbar [能力 1/4：隐藏工具栏] 菜单状态与清单能力同时开启才注入 toolbar.css（左右两栏沉浸模式）。 */
     const hideToolbar = settings.hideToolbar === true
       && this.manifest.capabilities.hideToolbar === true;
 
-    this.applyStyleFile('navbar', hideNavbar);
-    this.applyStyleFile('toolbar', hideToolbar);
-  }
-
-  private applyStyleFile(id: StyleId, enabled: boolean): void {
-    if (!this.api) return;
-    if (!enabled) {
-      this.api.style.remove(id);
-      return;
-    }
-    const css = this.api.style.getFile(`${id}.css`);
-    if (css) this.api.style.inject(id, css);
+    this.applyStyleFile('navbar', this.getStyleFile('navbar.css'), hideNavbar);
+    this.applyStyleFile('toolbar', this.getStyleFile('toolbar.css'), hideToolbar);
   }
 
   /// 网关 504 自愈：插件会随 504 错误页一起注入（错误页域名仍是 zread.ai）。

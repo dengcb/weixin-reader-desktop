@@ -4,10 +4,10 @@
 
 ### 🚀 艾特阅读 · 基于 Tauri v2 + Rust 的高性能多站点桌面阅读客户端
 
-**官方支持：微信读书 · 番茄小说 · 本地 TXT / EPUB / MOBI / PDF(文字版) 电子书**
+**官方支持：微信读书 · 番茄小说 · 起点中文 · 七猫小说 · 掌阅 · 得到 · 多看 · Zread · 本地 TXT / EPUB / MOBI / PDF(文字版) 电子书**
 
 <p>
-  <a href="https://github.com/dengcb/weixin-reader-desktop/releases"><img src="https://img.shields.io/badge/release-v2.2.6-orange?style=flat-square" alt="Release"></a>
+  <a href="https://github.com/dengcb/weixin-reader-desktop/releases"><img src="https://img.shields.io/badge/release-v2.3.0-orange?style=flat-square" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/github/downloads/dengcb/weixin-reader-desktop/total?style=flat-square&color=green" alt="Downloads">
   <img src="https://img.shields.io/badge/Tauri-v2-24C8D5?style=flat-square&logo=tauri&logoColor=white" alt="Tauri">
@@ -171,7 +171,7 @@ GitHub 版首次启动预装微信读书。商店版可前往「设置 → 内�
 ```
 ✓ 外部插件运行时加载               ✓「书店」菜单站内切换 + 当前站对勾
 ✓ 每个书店独立记住阅读进度          ✓ 卸载重装进度自动接回
-✓ macOS 拦第三方追踪域名           ✓ 番茄小说官方插件内置支持
+✓ macOS 拦第三方追踪域名           ✓ 8 个官方在线书城插件按需安装与更新
 ```
 
 ### 📚 本地电子书阅读 <sup>v1.6.0 新增</sup>
@@ -308,7 +308,7 @@ bun test --isolate                            # TypeScript 前端（--isolate �
 cargo test --manifest-path src-tauri/Cargo.toml  # Rust 后端（Windows：加 --lib，dev 全目标有已知 LNK1241，见 test/README.md）
 ```
 
-CI 在每次 push 时自动执行完整的质量门禁（typecheck + test + build + IPC 检查 + inject.js 一致性校验）。
+CI 在每次 push 时自动执行完整的质量门禁（版本检查 + typecheck + test + IPC 检查 + 插件静态体检 + build + inject.js 一致性校验 + Rust 测试）。
 
 ---
 
@@ -405,7 +405,7 @@ CI 在每次 push 时自动执行完整的质量门禁（typecheck + test + buil
 </tr>
 <tr>
 <td><code>ThemeManager</code></td>
-<td>🌓 深色模式与外部链接处理</td>
+<td>🌓 非原生暗色站点的深色模式兜底（声明 <code>nativeTheme</code> 的站点交由站点自管）</td>
 </tr>
 <tr>
 <td><code>TurnerManager</code></td>
@@ -422,6 +422,14 @@ CI 在每次 push 时自动执行完整的质量门禁（typecheck + test + buil
 <tr>
 <td><code>BookstoreSwitcherManager</code></td>
 <td>🏪 书城短按切换（TV 短按切下一站；长按与 ⌘L 由壳层唤起独立浮层窗口）</td>
+</tr>
+<tr>
+<td><code>TitleBarManager</code></td>
+<td>🪟 响应壳层沉浸标题栏状态广播，控制 Windows 碰顶唤醒控件</td>
+</tr>
+<tr>
+<td><code>ReadingPercentManager</code></td>
+<td>📊 阅读页全书大概进度百分比徽章（锚点由插件运行时或 manifest 声明）</td>
 </tr>
 </table>
 
@@ -479,8 +487,20 @@ CI 在每次 push 时自动执行完整的质量门禁（typecheck + test + buil
 <td>🖥 多显示器支持，事件驱动检测</td>
 </tr>
 <tr>
-<td><code>plugin_manager.rs</code></td>
-<td>🔌 插件校验、安装、卸载与运行时代码读取</td>
+<td><code>plugin_manager.rs</code> / <code>plugin_installer.rs</code></td>
+<td>🔌 插件校验、确认安装、更新、卸载与运行时代码读取</td>
+</tr>
+<tr>
+<td><code>local_books.rs</code> / <code>local_covers.rs</code></td>
+<td>📚 本地电子书导入、TXT/EPUB/MOBI/PDF 读取与封面管理</td>
+</tr>
+<tr>
+<td><code>boot_snapshot.rs</code> / <code>site_switch_mask.rs</code></td>
+<td>⚡ 首绘引导快照会话内热刷新与内容层切站过场缩放抵消</td>
+</tr>
+<tr>
+<td><code>bookstore_switcher_window.rs</code></td>
+<td>🪟 应用自有书城切换独立浮层窗口与遥控 TV 长按判定</td>
 </tr>
 <tr>
 <td><code>settings.rs</code></td>
@@ -516,6 +536,7 @@ tauri-plugin-single-instance → 单实例与 .atrd 文件关联分发（Windows
 - 🏗 [插件与站点架构](docs/PLUGIN_ARCHITECTURE.md) - `ReaderSiteRuntime`、插件运行时与开发约束
 - 🔁 [事件与生命周期](docs/EVENT_BUS_REFACTOR.md) - EventBus、BaseManager 与资源清理规范
 - 🔐 [Tauri 2.11 与 IPC](docs/TAURI_2_11_UPGRADE.md) - Capability 拆分和命令一致性规则
+- 🧭 [WebKit 兼容红线](docs/WEBKIT_COMPATIBILITY.md) - Safari 15.x 基线与共享构建守卫
 - 🧪 [测试指南](docs/TESTING.md) - 当前测试结构与必要质量门禁
 - ✍️ [软件签名](docs/CODE_SIGNING_POLICY.md) - Windows 签名角色、来源与发布约束
 - 📘 [2026 架构重构记录](docs/ARCHITECTURE_REFACTOR_2026.md) - 本次重构的动机、改动和兼容边界
@@ -524,7 +545,7 @@ tauri-plugin-single-instance → 单实例与 .atrd 文件关联分发（Windows
 
 ## ⚠ 免责声明
 
-> 本项目仅为个人学习和使用的第三方客户端，与腾讯公司及微信读书团队、字节跳动公司及番茄小说团队均无任何关联
+> 本项目仅为个人学习和使用的第三方客户端，与各在线阅读平台的运营方均无任何关联
 
 <table>
 <colgroup>
@@ -547,9 +568,8 @@ tauri-plugin-single-instance → 单实例与 .atrd 文件关联分发（Windows
 
 ### 🗄 数据来源
 
-网页内容由官方站点直接加载<br>
-**weread.qq.com · fanqienovel.com**<br>
-本地电子书仅读取本机文件
+网页内容由各官方书城站点直接加载<br>
+**本地电子书仅读取本机文件**
 &emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;
 
 </td>

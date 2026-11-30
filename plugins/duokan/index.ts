@@ -29,11 +29,11 @@
  * 无需掌阅式会话 Cookie 续期。
  */
 
+import manifest from './manifest.json';
 import type {
   PluginAPI,
   PluginManifest,
   PluginStyles,
-  ReaderPlugin,
 } from '../../src/scripts/core/plugin_types';
 // api.log 是 console-only 实现（core/logger.ts），落文件诊断必须走 logToFile
 import { logToFile, invoke } from '../../src/scripts/core/tauri';
@@ -42,6 +42,8 @@ import {
   armReaderEntryWatchdog,
   stylesheetsReady,
 } from '../shared/reader_entry_watchdog';
+import { BaseWebPlugin } from '../shared/web_plugin_base';
+import { createTocController } from '../shared/toc_controller';
 
 /// 章节切换模式重置守卫：翻页后此窗口内的单页视为站点重置（自动修复），
 /// 窗口外的单页视为用户手动选择（尊重不干预）
@@ -62,32 +64,16 @@ const SPREAD_ZOOM_DELAY_MS = 600;
 /// 阅读页根元素标记类：用于隔离 theme-night.css 的 `color-scheme` 与暗底规则，不污染书城门户。
 const READER_ROOT_CLASS = 'atreader-duokan-reader';
 
-// 运行时代码中不内联 manifest 的 base64 图标，避免插件编辑器顶部出现超长数据行。
-const DUOKAN_RUNTIME_MANIFEST: PluginManifest = {
-  id: 'duokan',
-  name: '多看',
-  version: '1.0.2',
-  description: '多看网页版在线阅读（原生双页排版、隐藏工具栏、正文系统深色模式与翻页键桥接）',
-  author: '艾特阅读团队',
-  homepage: 'https://github.com/dengcb/weixin-reader-desktop',
-  sourceType: 'web',
-  renderMode: 'webview',
-  site: {
-    domain: ['duokan.com'],
-    homeUrl: 'https://www.duokan.com/pc/',
-    readerPattern: '/reader/www/app\\.html',
-  },
-  capabilities: {
-    hideToolbar: true,
-    autoFlip: true,
-    nativeTheme: true,
-  },
-};
+export class DuokanPlugin extends BaseWebPlugin {
+  protected override readonly tocController = createTocController({
+    mode: 'click',
+    siteId: 'duokan',
+    triggerSelectors: ['span.j-toc', '.j-md-ctrl .j-toc'],
+    textFallback: { scope: null, label: '目录' },
+    panelSelector: '.u-side-layer.j-md-toc',
+    clickMode: 'native',
+  });
 
-export class DuokanPlugin implements ReaderPlugin {
-  readonly manifest = DUOKAN_RUNTIME_MANIFEST;
-
-  private api: PluginAPI | null = null;
   private unsubscribeSettings: (() => void) | null = null;
   private patternObserver: MutationObserver | null = null;
   private bodyWaitObserver: MutationObserver | null = null;
@@ -100,6 +86,10 @@ export class DuokanPlugin implements ReaderPlugin {
   private stuckTicks = 0;
   private roundTripUntil = 0;
   private spreadZoomTimer: number | null = null;
+
+  constructor() {
+    super(manifest as PluginManifest);
+  }
 
   onLoad(api: PluginAPI): void {
     this.api = api;
@@ -151,35 +141,24 @@ export class DuokanPlugin implements ReaderPlugin {
     this.api = null;
   }
 
-  isReaderPage(): boolean {
+  override isReaderPage(): boolean {
     return window.location.pathname === '/reader/www/app.html';
   }
 
-  isHomePage(): boolean {
-    const pathname = window.location.pathname;
-    return pathname === '/' || pathname === '/pc/' || pathname === '/pc';
-  }
-
-  matchesDomain(): boolean {
-    const hostname = window.location.hostname;
-    const domains = Array.isArray(this.manifest.site?.domain)
-      ? this.manifest.site.domain
-      : [this.manifest.site?.domain];
-    return domains.some(domain =>
-      typeof domain === 'string'
-      && (hostname === domain || hostname.endsWith(`.${domain}`))
-    );
-  }
-
   nextPage(): void {
-    this.dispatchFlip('ArrowRight', 39);
+    if (!this.isReaderPage()) return;
+    this.lastFlipAt = Date.now();
+    this.dispatchArrowKey('ArrowRight');
   }
 
   prevPage(): void {
-    this.dispatchFlip('ArrowLeft', 37);
+    if (!this.isReaderPage()) return;
+    this.lastFlipAt = Date.now();
+    this.dispatchArrowKey('ArrowLeft');
   }
 
   /*!
+   * @capability progressTracker [进度追踪] 由壳层按 manifest 声明记录并恢复多看阅读页位置（lastReaderUrl）。
    * 深链弹回守卫：阅读页加载时记录完整 URL；若 10 秒内落到多看的非阅读页，
    * 判定为站点弹回（非用户操作），自动导航回正文深链一次。只重试一次：
    * 重试前清除标记，若站点再次弹回则放弃（此时用户的「返回书城」操作
@@ -427,31 +406,6 @@ export class DuokanPlugin implements ReaderPlugin {
     return false;
   }
 
-  private dispatchFlip(key: 'ArrowLeft' | 'ArrowRight', keyCode: number): void {
-    if (!this.isReaderPage()) return;
-    this.lastFlipAt = Date.now();
-    /*
-     * 合成方向键必须携带真实 keyCode：多看站点的翻页处理读 e.keyCode，
-     * 而 KeyboardEventInit 的 keyCode/which 是否生效因引擎而异（WebKit
-     * 支持、Blink 忽略）——2026-11-03 真机实证：删除后音量键翻页失效。
-     * 用 defineProperty 在实例上显式注入，任何引擎都确定生效
-     *（2026-11 审计 L-P1-3 的处置修正）。
-     */
-    const make = (type: 'keydown' | 'keyup'): KeyboardEvent => {
-      const event = new KeyboardEvent(type, {
-        key,
-        code: key,
-        bubbles: true,
-        cancelable: true,
-      });
-      Object.defineProperty(event, 'keyCode', { value: keyCode });
-      Object.defineProperty(event, 'which', { value: keyCode });
-      return event;
-    };
-    document.dispatchEvent(make('keydown'));
-    document.dispatchEvent(make('keyup'));
-  }
-
   /*!
    * 双页对开的视口门槛补偿。站点 CSS（reader_horizontal.css）以视口决定
    * 单/双页：宽 >1520 走默认块（每页 50% = 双页对开）；高 ≤888 的「小屏」
@@ -537,15 +491,14 @@ export class DuokanPlugin implements ReaderPlugin {
     );
   }
 
-  getStyles(): PluginStyles {
-    const file = (name: string): string => this.api?.style.getFile(name) ?? '';
+  override getStyles(): PluginStyles {
     return {
       toolbar: {
-        enabled: file('toolbar.css'),
+        enabled: this.getStyleFile('toolbar.css'),
         disabled: '',
       },
       custom: {
-        nightTone: file('theme-night.css'),
+        nightTone: this.getStyleFile('theme-night.css'),
       },
     };
   }
@@ -558,8 +511,7 @@ export class DuokanPlugin implements ReaderPlugin {
     if (!this.api) return;
     if (!this.isReaderPage()) {
       document.documentElement?.classList.remove(READER_ROOT_CLASS);
-      this.api.style.remove('toolbar');
-      this.api.style.remove('theme-night');
+      this.removeStyleFiles(['toolbar', 'theme-night']);
       return;
     }
 
@@ -572,15 +524,6 @@ export class DuokanPlugin implements ReaderPlugin {
     // 阅读页系统深色模式：样式内用 @media (prefers-color-scheme: dark) 自动跟随系统明暗，
     // 浅色系统下天然惰性，系统切换主题实时生效。
     this.applyStyleFile('theme-night', styles.custom?.nightTone ?? '', true);
-  }
-
-  private applyStyleFile(id: string, css: string, enabled: boolean): void {
-    if (!this.api) return;
-    if (!enabled || !css) {
-      this.api.style.remove(id);
-      return;
-    }
-    this.api.style.inject(id, css);
   }
 }
 

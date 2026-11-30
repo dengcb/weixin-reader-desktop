@@ -83,6 +83,11 @@ export interface WebSiteConfig {
     attr: string;
     valuePath: string;
   };
+  /** MPA 分栏站点首绘引导（可选）：切章即整页导航的站点声明为 true，
+   * 壳层将 reader.css/wide.css 提前到 documentStart 避免单栏→双栏闪烁 */
+  readerBoot?: boolean;
+  /** 全书进度百分比徽章的标题行挂载选择器（可选）：挂于标题行右端 */
+  progressHeaderSelector?: string;
 }
 
 /**
@@ -424,6 +429,7 @@ export interface ReaderPlugin {
   openToc?(): 'opened' | 'already-open' | 'not-found' | undefined;
   closeToc?(): boolean | undefined;
   getProgressPanel?(): HTMLElement | null;
+  getProgressHeader?(): HTMLElement | null;
   getProgressInset?(parent: HTMLElement): number;
   clickNextChapter?(): void;
   canNavigatePreviousChapter?(): boolean;

@@ -1,11 +1,11 @@
 # WebKit 兼容红线与 2026-09 EPUB 打开事故
 
-> 现行规则：改 inject.js / local_reader.js 相关前端源码前必读。
+> 现行规则：改 `inject.js`、`local_reader.js`、`local_page_overlay.js` 及外部插件源码前必读。
 > 历史事故记录在下方，规则部分长期有效。
 
 ## 现行规则
 
-1. **兼容基线**：注入产物（`inject.js`、`local_reader.js`、bootstrap）面向 **Safari 15.x**（macOS 12 初始 WebKit）及以上的 WKWebView。低于该基线的语法/API 一律不用。
+1. **兼容基线**：所有注入产物（`inject.js`、`local_reader.js`、`local_reader_bootstrap.js`、`local_page_overlay.js`）以及全部外部插件编译产物（`plugins/*.atrd` 内 `plugin.js`）均面向 **Safari 15.x**（macOS 12 初始 WebKit）及以上的 WKWebView。低于该基线的语法/API 一律不用。
 2. **禁用清单**（按 Safari 支持版本）：
    - 正则 lookbehind（`(?<=` / `(?<!`）：Safari **16.4+** 才支持。旧引擎把 `(?<=` 误读为命名捕获组开头，报极具误导性的 `SyntaxError: invalid group specifier name`，且正则字面量在脚本解析阶段即求值——**整个脚本阵亡，整页白屏/永远 loading**。禁止。
    - 非 ASCII 命名捕获组（如 `(?<中文>`）：同为 Safari 16.4+。ASCII 命名组（Safari 10.1+）可用。
@@ -15,7 +15,7 @@
    - `AbortSignal.any` / `Promise.try` / `RegExp.escape` / `Array.fromAsync`：Safari 17.4+/18+，禁止（已纳入构建守卫）。
    - `toSorted` / `toReversed` / `Array.prototype.with`：Safari 16+，禁止（已纳入构建守卫）。
    - Set methods（`intersection` / `union` / `symmetricDifference` 等）：Safari 17+，避免（守卫未收录：`.union(` 误报率高，靠自查）。
-3. **构建守卫**：`scripts/build-local-reader.ts` 与 `scripts/build-inject.ts` 构建后双重扫描产物：① `(?<` 后非 ASCII 字母形态（lookbehind 与非 ASCII 组名，parse 期崩溃）；② API 黑名单（`Object.groupBy` / `Map.groupBy` / `withResolvers` 等，运行期崩溃），发现即构建失败。字符串字面量误报时改写为 `'\\(\\?<'` 拼接规避（注意必须是双反斜杠：JS 字符串里单反斜杠会被吞，求值后仍是 `(?<`，照样被拦），**不要移除守卫**。守卫非完备，已知限制：动态拼接（如 `'(?' + '<='`）扫不到；`(?<_x>` / `(?<$x>` 这类 `_`/`$` 开头的合法 ASCII 组名会被保守误拦（fail-safe 取向），届时改组名或拼接规避；黑名单仅覆盖确定性高、误报低的 API。
+3. **共享构建守卫**：全部产物统一调用 `scripts/webkit-guard.ts` 的 `assertWebkitCompatible()`（由 `scripts/build-inject.ts`、`scripts/build-local-reader.ts`、`scripts/build-local-page-overlay.ts` 及 `src/scripts/build_plugin.ts` 共同复用，且 `bun run check:plugins` 已接入 CI 门禁）执行三重检查：① `(?<` 后非 ASCII 字母形态（lookbehind 与非 ASCII 组名，parse 期崩溃）；② API 黑名单（`Object.groupBy` / `Map.groupBy` / `withResolvers` 等，运行期崩溃）；③ 经典脚本上下文（默认 `allowModuleSyntax: false`）禁止顶层 `import`/`export`（外部插件动态导入包开启 `allowModuleSyntax: true`）。字符串字面量误报时改写为 `'\\(\\?<'` 拼接规避（注意必须是双反斜杠：JS 字符串里单反斜杠会被吞，求值后仍是 `(?<`，照样被拦），**不要移除守卫**。守卫非完备，已知限制：动态拼接（如 `'(?' + '<='`）扫不到；`(?<_x>` / `(?<$x>` 这类 `_`/`$` 开头的合法 ASCII 组名会被保守误拦（fail-safe 取向），届时改组名或拼接规避；黑名单仅覆盖确定性高、误报低的 API。
 4. **别指望 target 兜底**：`bun build --target=browser` 只区分运行环境、不做语法降级（esnext 直出）；esbuild 的 target 检查也**不覆盖 lookbehind**（本事故即因此漏网）。兼容性靠上述红线 + 构建守卫保障。
 5. **升级 foliate-js 时**：上游面向现代浏览器，可能引入新的 WebKit 门槛。升级后跑 `bun run build` 让守卫把关，并抽验 `.replace`/正则类改动。
 

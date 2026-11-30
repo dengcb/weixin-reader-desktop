@@ -16,68 +16,62 @@
 
 项目用 `bun run check:ipc` 自动比对以上来源，并校验远程主窗口没有危险权限。
 
-## Capability 拆分
+## Capability 拆分（共 7 个）
 
 | 文件 | 窗口 | 用途 |
 |---|---|---|
-| `main-runtime.json` | `main` | 远程阅读运行时最小权限 |
-| `local-reader.json` | `main` | `atreader://` 本地阅读页（TXT/EPUB/MOBI/PDF）的受信本地命令 |
-| `settings.json` | `settings` | 本地设置、插件管理、更新器、创建子窗口 |
+| `main-runtime.json` | `main` | 远程阅读运行时最小权限（`remote.urls: ["https://*", "http://*"]`） |
+| `local-reader.json` | `main` | `atreader://` 本地阅读页与书架（TXT/EPUB/MOBI/PDF）的受信本地命令 |
+| `settings.json` | `settings` | 本地设置、插件管理/更新、应用更新器、创建子窗口 |
 | `plugin-editor.json` | `plugin-editor` | 插件编辑、导出和安装 |
 | `plugin-installer.json` | `plugin-installer` | `.atrd` 安装确认窗 |
+| `bookstore-switcher.json` | `bookstore-switcher` | 应用自有书城切换浮层窗口（读列表、提交切站） |
 | `legal-documents.json` | `privacy`、`terms`、`licenses` | 静态法律文档，仅 core 默认能力 |
 
 `main-runtime` 的远程 URL 范围允许 HTTP(S)，因为可安装插件的站点域名不是构建期固定值；真正的代码与数据范围由 Rust 命令再次验证：
 
 - `get_runtime_plugin` 只返回与当前窗口 URL 唯一匹配的已启用插件。
 - 阅读位置命令同时验证窗口 label、当前 URL、请求 URL 和插件 manifest 域名。
-- 主窗口不拥有 FS、Shell、Updater、Dialog、Opener、插件管理或窗口创建能力。
+- 主窗口不拥有 FS、Shell、Updater、Dialog、Opener、插件管理或窗口创建能力；沉浸标题栏 `set_immersive_title_bar` 仅为 Rust 内部函数，不注册为 IPC 命令（前端只能调只读 `get_immersive_title_bar`）。
 
 保留 `withGlobalTauri: true` 兼容现有页面脚本；安全边界由 Capability 和命令内部校验共同承担。
 
-## 当前 42 个命令
+## 当前 56 个命令（按 Capability 分布）
 
-### main-runtime
+精确清单以 `src-tauri/build.rs`、`src-tauri/capabilities/*.json` 与 `bun run check:ipc` 为权威来源，当前按窗口分组如下：
 
-- `log_to_file`
-- `update_menu_state`
-- `set_menu_item_enabled`
-- `set_active_bookstore`
-- `set_title`
-- `toggle_stealth`
-- `toggle_menu_bar`
-- `simulate_menu_click`
-- `switch_bookstore_by_index`
-- `get_bookstore_list`（书城切换浮层数据源，同时授权 local-reader）
-- `apply_site_zoom`
-- `ensure_font_cache`（字体磁盘缓存：Rust 侧下载白名单 CDN 字体落盘，文件字节经 IPC 以 base64 直供页面 FontFace 注册——WebKit 页面字体网络路径不可靠，零网络直供是唯一可靠通道；仅 main-runtime）
-- `get_app_name`
-- `get_settings`
-- `patch_settings`
-- `get_reading_position`
-- `save_reading_position`
-- `get_runtime_plugin`
+### main-runtime（23 个）
 
-### settings
+- 菜单与窗口控制：`log_to_file`、`update_menu_state`、`set_menu_item_enabled`、`set_active_bookstore`、`set_title`、`toggle_stealth`、`quit_app`、`toggle_menu_bar`、`reveal_menu_bar_transient`、`is_main_fullscreen`、`simulate_menu_click`、`apply_site_zoom`、`get_immersive_title_bar`、`set_cursor_hidden`
+- 书城切换与字体缓存：`switch_bookstore_by_index`、`get_bookstore_list`、`ensure_font_cache`（白名单 CDN 字体磁盘缓存，经 IPC 以 base64 直供页面 FontFace 注册）
+- 应用信息、设置、进度与运行时插件：`get_app_name`、`get_settings`、`patch_settings`、`get_reading_position`、`save_reading_position`、`get_runtime_plugin`
 
-除读取应用信息和设置外，设置窗口拥有：
+### local-reader（29 个）
 
-- `install_plugin`
-- `uninstall_plugin`
-- `get_installed_plugins`
-- `load_plugin_for_edit`
-- `check_update_manual`
-- `install_update_now`
-- `is_update_downloaded`
+除复用上述运行/菜单/设置基础命令外，本地页（`atreader://`）专有命令包括：
 
-### plugin-editor
+- 书库与本地图书：`get_local_book`、`get_local_books`、`open_local_book_by_id`、`remove_local_books`、`rename_local_book`、`set_local_book_cover`、`reset_local_book_customization`、`save_local_book_cover`、`get_local_reading_progress`、`save_local_reading_progress`、`local_sha1`
+- 在线来源引导：`has_online_sources`、`open_plugin_catalog`
 
-- `load_plugin_for_edit`
-- `save_plugin`
-- `export_plugin`
-- `install_plugin_from_editor`
+### settings（18 个）
 
-`get_app_version` 只授权设置窗口；法律窗口没有自定义命令。
+- 应用与设置：`get_app_name`、`get_app_version`、`get_settings`、`patch_settings`、`set_content_source_enabled`、`claim_settings_target`、`clear_local_history`
+- 插件管理与更新：`install_plugin`、`prepare_plugin_install`、`uninstall_plugin`、`get_installed_plugins`、`open_plugin_catalog`、`check_plugin_updates`、`update_plugin`、`load_plugin_for_edit`
+- 应用更新：`check_update_manual`、`install_update_now`、`is_update_downloaded`
+
+### plugin-editor（4 个）
+
+- `load_plugin_for_edit`、`save_plugin`、`export_plugin`、`install_plugin_from_editor`
+
+### plugin-installer（3 个）
+
+- `get_pending_plugin_install`、`confirm_pending_plugin_install`、`cancel_pending_plugin_install`
+
+### bookstore-switcher（2 个）
+
+- `get_bookstore_list`、`switch_bookstore_by_index`
+
+`get_app_version` 只授权设置窗口；法律窗口（`legal-documents`）没有自定义命令。
 
 ## 新增命令流程
 
@@ -158,17 +152,19 @@ Rust 原生菜单等内部写入可以调用 `settings::update_setting(app, path
 
 ## 窗口与 window-state
 
-当前窗口 label：
+当前窗口 label（共 9 个）：
 
-- `main`
-- `settings`
+- `main`（主阅读窗口，持久化位置/尺寸/最大化/全屏）
+- `startup`（无边框品牌启动遮罩窗）
+- `bookstore-switcher`（应用自有书城切换浮层窗）
+- `settings`（固定尺寸设置窗口）
 - `plugin-editor`
 - `plugin-installer`
 - `privacy`
 - `terms`
 - `licenses`
 
-`tauri-plugin-window-state` 不再设置 denylist，因此所有窗口都按 label 分别保存和恢复位置、尺寸和窗口状态。新窗口第一次使用创建时的默认尺寸/居中位置，关闭后下次恢复。
+`tauri-plugin-window-state` 启用 `SIZE | POSITION | MAXIMIZED | DECORATIONS | FULLSCREEN` 标志，并通过 `with_denylist(&["settings", "startup", "bookstore-switcher"])` 将固定几何窗与浮层窗排除在外——它们的尺寸与位置每次由代码计算，避免旧记录在改版或切换显示器/DPI 后覆盖代码几何。其余窗口按 label 各自保存和恢复。
 
 新增窗口时必须：
 
@@ -328,6 +324,7 @@ macOS 不受影响——WKWebView 不拦截这些键，Cmd 系列快捷键走系
 | Ctrl+9 | reader_wide | |
 | Ctrl+8 | show_memory | 帮助菜单「内存占用」，点击/按键后 toast 显示主进程内存 |
 | Ctrl+O | hide_toolbar | preventDefault 拦住 WebView2 的打开文件对话框 |
+| Ctrl+P | hide_navbar | preventDefault 拦住 WebView2 的打印对话框 |
 | Ctrl+Shift+O | open_local_book | 打开本地图书，避免占用既有的工具栏快捷键 |
 | F11 | toggle_fullscreen | 单功能键，WebView2 同样拦截 |
 
@@ -358,9 +355,9 @@ let stealth_key = Shortcut::new(Some(mod_key), Code::Backquote);
 - 菜单里显示「摸鱼」项，accelerator 绑 `CmdOrCtrl+\`` 用于显示提示。全局热键和菜单 accelerator 不会重复触发——macOS 上全局热键优先，Windows 上菜单 accelerator 被 WebView2 吃掉不生效。
 - `STEALTH_ACTIVE` 原子状态保证幂等。
 
-### 书店快捷键（Ctrl+1~7，跨平台）
+### 书店快捷键（Cmd/Ctrl+1~7，跨平台）
 
-前端 keydown 监听，不走菜单 accelerator。序号 1-based 映射：1=微信读书，2=第一个插件站点，依此类推。8/9/0 被其他快捷键占用（内存占用/阅读变宽/实际大小），书店快捷键只用 1~7。
+前端 keydown 监听，不走菜单 accelerator。命令 `switch_bookstore_by_index(index)` 使用与菜单及书城切换浮层相同的有序已启用站点列表（`sites::ordered_enabled_sites`）：`0` 为本地书库，`1~7` 对应已启用在线书城排序后的第 1~7 位（微信读书默认排第 1，可在设置页拖拽调整顺序）。8/9/0 被其他快捷键占用（内存占用/阅读变宽/实际大小），快捷键只用 1~7；另可通过原生菜单快捷键 `Cmd/Ctrl+L` 呼出书城切换浮层。
 
 ## 平台条件编译注意
 

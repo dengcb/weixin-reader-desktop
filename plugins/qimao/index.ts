@@ -17,16 +17,18 @@
  * 6. 进度追踪：记录/恢复上次阅读位置；页码指示器常显，不受开关控制。
  */
 
+import manifest from './manifest.json';
 import type {
   BookProgress,
   PluginAPI,
   PluginManifest,
   PluginStyles,
-  ReaderPlugin,
 } from '../../src/scripts/core/plugin_types';
 // api.log 是 console-only 实现（core/logger.ts），落文件诊断必须走 logToFile
 import { logToFile } from '../../src/scripts/core/tauri';
 import { setSiteReadinessProbe } from '../../src/scripts/core/site_switch_loading';
+import { BaseWebPlugin } from '../shared/web_plugin_base';
+import { createTocController } from '../shared/toc_controller';
 import {
   armReaderEntryWatchdog,
   stylesheetsReady,
@@ -103,51 +105,25 @@ const DOUBLE_COLUMN_ICON = `
       stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
   </svg>`;
 
-// 运行时代码中不内联 manifest 的 base64 图标，避免插件编辑器顶部出现超长数据行。
-const QIMAO_RUNTIME_MANIFEST: PluginManifest = {
-  id: 'qimao',
-  name: '七猫小说',
-  version: '1.0.1',
-  description: '七猫小说网站支持插件（官方）',
-  author: '艾特阅读团队',
-  homepage: 'https://github.com/dengcb/weixin-reader-desktop',
-  sourceType: 'web',
-  renderMode: 'webview',
-  site: {
-    domain: ['qimao.com'],
-    homeUrl: 'https://www.qimao.com/',
-    readerPattern: '/(reader/index/\\d+|shuku/\\d+-\\d+)',
-    // SSR 硬编码 data-theme="default"（2026-11-16 curl 实证），站点 JS 启动
-    // 后才写存储主题——首绘主题引导据此在 documentStart 提前写同一属性，
-    // 消除深色用户切章「黑→白→黑」。与 manifest.json 双处同步。
-    bootTheme: {
-      hostSelector: '.reader-layout-theme',
-      storageKey: 'qimao_reader_setting_data',
-      attr: 'data-theme',
-      valuePath: 'theme',
-    },
-  },
-  capabilities: {
-    wideMode: true,
-    hideToolbar: true,
-    autoFlip: true,
-    chapterNav: true,
-    progressTracker: true,
-    doubleColumn: true,
-    hideNavbar: true,
-    hideCursor: true,
-    remoteControl: true,
-    // 非阅读页交还站点自身样式：全局反色滤镜在七猫上会斑驳（行内背景图
-    // 一刀切重转，白卡片维持原样），站点无整站深色模式时保持默认浅色。
-    nativeTheme: true,
-  },
-};
+export class QimaoPlugin extends BaseWebPlugin {
+  // 七猫的章节抽屉靠 CSS :hover 展开，合成事件触发不了 :hover；
+  // 工具栏被隐藏时连容器一起放开，只留目录项并把 flyout 翻到左侧。
+  protected override readonly tocController = createTocController({
+    mode: 'drawer-css',
+    hostSelector: 'li.qm-fixed-right-item.catalog',
+    panelSelector: '.qm-fixed-right-extend',
+    revealCss: [
+      'html body .qm-fixed-right { display: flex !important; visibility: visible !important; opacity: 1 !important; transform: none !important; }',
+      'html body .qm-fixed-right-item:not(.catalog) { display: none !important; }',
+      'html body li.qm-fixed-right-item.catalog .qm-fixed-right-extend { display: block !important; visibility: visible !important; opacity: 1 !important; pointer-events: auto !important; left: auto !important; right: 100% !important; }',
+    ].join('\n'),
+  });
 
-export class QimaoPlugin implements ReaderPlugin {
-  readonly manifest = QIMAO_RUNTIME_MANIFEST;
-
-  private api: PluginAPI | null = null;
   private paginator: ColumnPaginator | null = null;
+
+  constructor() {
+    super(manifest as PluginManifest);
+  }
   private cleanupFunctions: Array<() => void> = [];
   private restoreGeneration = 0;
   private positionReady = false;
@@ -254,6 +230,7 @@ export class QimaoPlugin implements ReaderPlugin {
     this.stopBootGuard();
     this.stopFontDiagnostics();
     this.stopToolbarEnhancement();
+    this.closeToc();
     this.paginator?.destroy();
     this.paginator = null;
     document.body?.classList.remove(QIMAO_PAGED_CLASS);
@@ -261,33 +238,25 @@ export class QimaoPlugin implements ReaderPlugin {
     this.cleanupFunctions = [];
 
     if (this.api) {
-      for (const id of ['reader', 'wide', 'toolbar', 'navbar', 'progress', 'layout-toggle', 'theme-text', 'theme-night', 'font-adjustable']) {
-        this.api.style.remove(id);
-      }
+      this.removeStyleFiles([
+        'reader',
+        'wide',
+        'toolbar',
+        'navbar',
+        'progress',
+        'layout-toggle',
+        'theme-text',
+        'theme-night',
+        'font-adjustable',
+      ]);
       this.api.log.info('Qimao plugin unloaded');
     }
     this.api = null;
   }
 
-  isReaderPage(): boolean {
+  override isReaderPage(): boolean {
     const pathname = window.location.pathname;
     return READER_INDEX_PATTERN.test(pathname) || CHAPTER_PATH_PATTERN.test(pathname);
-  }
-
-  isHomePage(): boolean {
-    const pathname = window.location.pathname;
-    return pathname === '/' || pathname === '';
-  }
-
-  matchesDomain(): boolean {
-    const hostname = window.location.hostname;
-    const domains = Array.isArray(this.manifest.site?.domain)
-      ? this.manifest.site.domain
-      : [this.manifest.site?.domain];
-    return domains.some(domain =>
-      typeof domain === 'string'
-      && (hostname === domain || hostname.endsWith(`.${domain}`))
-    );
   }
 
   nextPage(): void {
@@ -1173,12 +1142,6 @@ export class QimaoPlugin implements ReaderPlugin {
     this.adjustableOption = null;
     this.adjustableRow?.remove();
     this.adjustableRow = null;
-  }
-
-  private applyStyleFile(id: string, css: string, enabled: boolean): void {
-    if (!this.api) return;
-    if (enabled && css) this.api.style.inject(id, css);
-    else this.api.style.remove(id);
   }
 
   private restoreChapterPosition(chapterKey: string): void {

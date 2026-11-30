@@ -15,85 +15,54 @@
  * 注入 keyCode/which：WebKit 的 KeyboardEventInit 不认这两个字段。
  */
 
-import type {
-  PluginManifest,
-  ReaderPlugin,
-} from '../../src/scripts/core/plugin_types';
+import manifest from './manifest.json';
+import type { PluginManifest } from '../../src/scripts/core/plugin_types';
+import { BaseWebPlugin } from '../shared/web_plugin_base';
+import { createTocController, findDeepestByText } from '../shared/toc_controller';
 
-// 运行时代码中不内联 manifest 的 base64 图标，避免插件编辑器顶部出现超长数据行。
-const DEDAO_RUNTIME_MANIFEST: PluginManifest = {
-  id: 'dedao',
-  name: '得到',
-  version: '1.0.0',
-  description: '得到（dedao.cn）在线阅读（裸站接入，深浅主题由站点自身控制）',
-  author: '艾特阅读团队',
-  homepage: 'https://github.com/dengcb/weixin-reader-desktop',
-  sourceType: 'web',
-  renderMode: 'webview',
-  site: {
-    domain: ['dedao.cn'],
-    homeUrl: 'https://www.dedao.cn/',
-    readerPattern: '/ebook/reader',
-  },
-  capabilities: {
-    nativeTheme: true,
-  },
-};
+export class DedaoPlugin extends BaseWebPlugin {
+  protected override readonly tocController = createTocController({
+    mode: 'click',
+    siteId: 'dedao',
+    findTrigger: (doc) => (
+      doc.querySelector<HTMLElement>(
+        'button.reader-tool-button.right-button-group-first-button',
+      )
+      ?? findDeepestByText(doc, '.iget-reader-toolbar', '目录')
+      ?? findDeepestByText(doc, null, '目录')
+    ),
+    textFallback: false,
+    // 得到的 slide-bar 本体打开时仍是 0 宽（宽度在子级面板上），检测子级
+    panelSelector: '.reader-slide-bar .iget-reader-catalog-wrapper',
+    clickMode: 'native',
+    toolbarStyleId: null,
+    autoHiddenToolbar: {
+      selector: '.iget-reader-toolbar',
+      revealCss:
+        'html body .iget-reader-toolbar { display: flex !important; visibility: visible !important; opacity: 1 !important; pointer-events: auto !important; }',
+    },
+    revealHoldMs: 600,
+  });
 
-export class DedaoPlugin implements ReaderPlugin {
-  readonly manifest = DEDAO_RUNTIME_MANIFEST;
+  constructor() {
+    super(manifest as PluginManifest);
+  }
 
   onLoad(): void {}
 
   onUnload(): void {}
 
-  isReaderPage(): boolean {
+  /*! @capability progressTracker [进度追踪] 由壳层按 manifest 声明记录并恢复得到阅读页位置（lastReaderUrl）。 */
+  override isReaderPage(): boolean {
     return window.location.pathname === '/ebook/reader';
   }
 
-  isHomePage(): boolean {
-    const pathname = window.location.pathname;
-    return pathname === '/' || pathname === '';
-  }
-
-  matchesDomain(): boolean {
-    const hostname = window.location.hostname;
-    const domains = Array.isArray(this.manifest.site?.domain)
-      ? this.manifest.site.domain
-      : [this.manifest.site?.domain];
-    return domains.some(domain =>
-      typeof domain === 'string'
-      && (hostname === domain || hostname.endsWith(`.${domain}`))
-    );
-  }
-
   nextPage(): void {
-    this.dispatchFlip('ArrowRight', 39);
+    this.dispatchArrowKey('ArrowRight');
   }
 
   prevPage(): void {
-    this.dispatchFlip('ArrowLeft', 37);
-  }
-
-  private dispatchFlip(key: 'ArrowLeft' | 'ArrowRight', keyCode: number): void {
-    if (!this.isReaderPage()) return;
-    const make = (type: 'keydown' | 'keyup'): KeyboardEvent => {
-      const event = new KeyboardEvent(type, {
-        key,
-        code: key,
-        bubbles: true,
-        cancelable: true,
-      });
-      Object.defineProperty(event, 'keyCode', { value: keyCode });
-      Object.defineProperty(event, 'which', { value: keyCode });
-      return event;
-    };
-    document.dispatchEvent(make('keydown'));
-    document.dispatchEvent(make('keyup'));
-  }
-
-  getStyles() {
-    return {};
+    this.dispatchArrowKey('ArrowLeft');
   }
 
   getReaderMenuItems(): string[] {

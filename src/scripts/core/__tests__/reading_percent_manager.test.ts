@@ -3,10 +3,26 @@ import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import { EventBus, Events } from '../event_bus';
 
 const getBookProgress = mock(async (): Promise<{ progress?: number } | null> => ({ progress: 42 }));
-const fakeSiteContext = {
+type FakeRuntime = {
+  getBookProgress?: typeof getBookProgress;
+  getProgressPanel?: () => HTMLElement | null;
+  getProgressInset?: (parent: HTMLElement) => number;
+  getProgressHeader?: () => HTMLElement | null;
+  manifest?: { site?: { progressHeaderSelector?: string } };
+};
+const defaultWereadRuntime = (): FakeRuntime => ({
+  getBookProgress,
+  getProgressPanel: WeReadPlugin.prototype.getProgressPanel,
+  getProgressInset: WeReadPlugin.prototype.getProgressInset,
+});
+const fakeSiteContext: {
+  isReaderPage: boolean;
+  siteId: string;
+  currentRuntime: FakeRuntime;
+} = {
   isReaderPage: true,
   siteId: 'weread',
-  currentRuntime: { getBookProgress, getProgressPanel: WeReadPlugin.prototype.getProgressPanel, getProgressInset: WeReadPlugin.prototype.getProgressInset },
+  currentRuntime: defaultWereadRuntime(),
 };
 let showReadingPercent = true;
 const subscribers: Array<() => void> = [];
@@ -42,6 +58,7 @@ describe('ReadingPercentManager 徽章生命周期', () => {
     showReadingPercent = true;
     fakeSiteContext.isReaderPage = true;
     fakeSiteContext.siteId = 'weread';
+    fakeSiteContext.currentRuntime = defaultWereadRuntime();
     getBookProgress.mockImplementation(async () => ({ progress: 42 }));
     document.body.innerHTML = '<div class="renderTargetContainer"></div>';
     const panel = document.querySelector('.renderTargetContainer') as HTMLElement;
@@ -109,5 +126,45 @@ describe('ReadingPercentManager 徽章生命周期', () => {
     manager.destroy();
     manager = null;
     expect(document.getElementById('wxrd-reading-percent')).toBeNull();
+  });
+
+  it('优先使用插件 runtime.getProgressHeader() 作为标题行锚点', async () => {
+    document.body.innerHTML = '<div class="custom-chapter-header"><h1>第一章</h1></div>';
+    const header = document.querySelector<HTMLElement>('.custom-chapter-header')!;
+    header.getBoundingClientRect = () => ({ left: 0, top: 0, width: 900, height: 48 } as DOMRect);
+    fakeSiteContext.siteId = 'custom-plugin';
+    fakeSiteContext.currentRuntime = {
+      getBookProgress,
+      getProgressHeader: () => header,
+    };
+
+    manager = new ReadingPercentManager();
+    await flush();
+    const badge = document.getElementById('wxrd-reading-percent');
+    expect(badge?.parentElement).toBe(header);
+    expect(badge?.textContent).toBe('42%');
+  });
+
+  it('未实现 getProgressHeader 时回退读取 manifest.site.progressHeaderSelector，缺省回退 fixed', async () => {
+    document.body.innerHTML = '<div class="declared-header">第一章</div>';
+    const header = document.querySelector<HTMLElement>('.declared-header')!;
+    header.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 40 } as DOMRect);
+    fakeSiteContext.siteId = 'manifest-only-plugin';
+    fakeSiteContext.currentRuntime = {
+      getBookProgress,
+      manifest: { site: { progressHeaderSelector: '.declared-header' } },
+    };
+
+    manager = new ReadingPercentManager();
+    await flush();
+    expect(document.getElementById('wxrd-reading-percent')?.parentElement).toBe(header);
+
+    manager.destroy();
+    fakeSiteContext.currentRuntime = { getBookProgress, manifest: { site: {} } };
+    manager = new ReadingPercentManager();
+    await flush();
+    const badge = document.getElementById('wxrd-reading-percent');
+    expect(badge?.parentElement).toBe(document.body);
+    expect(badge?.style.position).toBe('fixed');
   });
 });

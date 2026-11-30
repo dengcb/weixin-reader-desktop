@@ -6,6 +6,7 @@ use tauri::{Emitter, Listener, Manager, WebviewUrl, WebviewWindowBuilder};
 
 mod atvv_core;
 mod bookstore_switcher_window;
+mod boot_snapshot;
 mod commands;
 mod font_cache;
 mod local_books;
@@ -440,13 +441,19 @@ fn apply_plugin_update_navigation(app: &tauri::AppHandle) {
     }
 }
 
-/// 拖拽文件到主窗口：优先打开第一本本地图书（TXT/EPUB）；
+/// 拖拽文件到主窗口：优先处理全部本地图书（单本直接打开，多本批量上架）；
 /// 否则按插件安装包处理；其余类型静默忽略。
 fn handle_dropped_paths(app: &tauri::AppHandle, paths: &[std::path::PathBuf]) {
-    if let Some(path) = paths.iter().find(|path| local_books::is_book_path(path)) {
-        if let Err(error) = local_books::open_book_from_path(app, path) {
-            local_books::notify_open_failure(app, &error);
-        }
+    let book_paths: Vec<std::path::PathBuf> = paths
+        .iter()
+        .filter(|path| local_books::is_book_path(path))
+        .cloned()
+        .collect();
+    if !book_paths.is_empty() {
+        let app_handle = app.clone();
+        std::thread::spawn(move || {
+            local_books::open_books_from_paths(&app_handle, &book_paths);
+        });
         return;
     }
     if let Some(path) = paths
@@ -614,30 +621,15 @@ pub fn run() {
 
             // Create Main Window - determine initial URL
             // Check if we should restore the last reader page directly (to avoid flash of homepage)
-            // 首绘样式引导：把已启用站点插件的导航/工具栏隐藏 CSS 与设置快照
-            // 嵌进初始化脚本，zread 这类整页改造型站点首绘即是目标形态，
-            // 不必等插件 IPC 加载完才塌陷（插件就绪后前端移除引导样式并接管）。
-            let inject_script = {
-                let boot_settings = settings::read_settings(app.handle())
-                    .unwrap_or_else(|_| settings::default_settings());
-                // 启动时间戳：前端过场层用它区分「启动恢复的首个页面」（启动
-                // 窗口本身就是加载动画，不重复铺过场）与「手动切换书城」。
-                let launched_at = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let boot_script = commands::build_boot_snapshot(app.handle(), &boot_settings)
-                    .ok()
-                    .flatten()
-                    .map(|snapshot| {
-                        format!(
-                            "window.__ATREADER_BOOT__={snapshot};window.__ATREADER_BOOT__.launchedAt={launched_at};\n"
-                        )
-                    })
-                    .unwrap_or_default();
-                format!("{boot_script}{}", inject_script)
-            };
-            println!("[Init] App starting... Inject script size: {} bytes", inject_script.len());
+            // 首绘样式引导：把已启用站点插件的导航/工具栏/MPA 分栏隐藏 CSS 与设置快照
+            // 拆分为独立初始化脚本（见 boot_snapshot），会话内改设置或启停/升级插件后
+            // 可实时热替换，不必重启应用。
+            let initial_boot_script = boot_snapshot::build_initial_boot_script(app.handle());
+            println!(
+                "[Init] App starting... Inject script size: {} bytes, boot snapshot size: {} bytes",
+                inject_script.len(),
+                initial_boot_script.len()
+            );
 
             let startup_target = {
                 let settings = settings::read_settings(app.handle())
@@ -744,8 +736,22 @@ pub fn run() {
                 // 切章换文档间隙的底色（macOSPrivateApi 生效后 WKWebView
                 // 不再画自己的默认白底，见 Cargo.toml macos-private-api）。
                 .background_color(Color::from((26, 26, 26)))
-                .visible(false)
-                .initialization_script(inject_script)
+                .visible(false);
+            #[cfg(target_os = "windows")]
+            {
+                // Windows：先注入不可变 launchedAt 桩脚本与 inject.js；完整快照在 build() 后
+                // 通过 WebView2 AddScriptToExecuteOnDocumentCreated 注册，便于会话内热替换。
+                builder = builder
+                    .initialization_script(boot_snapshot::build_windows_launch_stub())
+                    .initialization_script(inject_script);
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                builder = builder
+                    .initialization_script(initial_boot_script.clone())
+                    .initialization_script(inject_script);
+            }
+            let mut builder = builder
                 .on_page_load(move |window, payload| {
                     if payload.event() == PageLoadEvent::Started {
                         log::info!(target: "bookstore", "文档起始 {}", payload.url());
@@ -857,6 +863,9 @@ pub fn run() {
             // 安装 tracker 拦截规则（macOS 原生 WKContentRuleList；非 macOS 为空操作）
             tracker_blocker::install(&win);
 
+            // Windows 平台注册可热替换的首绘快照脚本（非 Windows 为空操作）
+            boot_snapshot::install_windows_initial_boot_script(&win, initial_boot_script);
+
             // 关闭 WebKit「欺诈/有害网站」红屏（掌阅 pc.ireader.com 被 Safe
             // Browsing 整域标记；非 macOS 为空操作）
             webview_prefs::disable_fraudulent_warning(&win);
@@ -959,6 +968,7 @@ pub fn run() {
             // 人在书架且记住的在线来源重新可用时再回去。登录页等未声明域名不联动。
             let navigation_handle = app.handle().clone();
             app.listen("plugins-updated", move |_| {
+                boot_snapshot::refresh_main_boot_snapshot(&navigation_handle);
                 commands::refresh_app_menu(&navigation_handle);
                 apply_plugin_update_navigation(&navigation_handle);
             });
@@ -1305,6 +1315,8 @@ mod tests {
                 shelf: None,
                 reader_pattern: "/reader/".into(),
                 boot_theme: None,
+                reader_boot: false,
+                progress_header_selector: None,
             }),
             capabilities: None,
             config_schema: None,

@@ -13,7 +13,7 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 ## 隐私与网络访问
 
-本程序不会把任何信息传输到其他联网系统，除非用户或安装、运行本程序的人明确请求。用户登录或阅读时，应用会按其操作访问微信读书服务 `weread.qq.com`；该服务适用腾讯的隐私条款。项目隐私政策随应用发布，源文件为 [`src/windows/privacy.html`](../src/windows/privacy.html)。
+本程序不会把任何信息传输到其他联网系统，除非用户或安装、运行本程序的人明确请求。用户登录或阅读在线书城时，应用会按其操作直接访问对应已启用插件声明的官方站点（如微信读书 `weread.qq.com` 及其他用户自行安装的插件站点），相关服务适用对应服务商的隐私条款；本地电子书阅读仅读取本机文件。项目隐私政策随应用发布，源文件为 [`src/windows/privacy.html`](../src/windows/privacy.html)。
 
 ## 构建来源与签名
 
@@ -44,7 +44,7 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 每个 Windows job 在 stage 标准化之后、上传到 draft release 之前：
 
-1. `actions/upload-artifact@v4` 上传未签名的 exe 作为 GitHub artifact。
+1. `actions/upload-artifact@v6` 上传未签名的 exe 作为 GitHub artifact。
 2. `signpath/github-action-submit-signing-request@v2` 提交签名请求，SignPath 通过 GitHub artifact ID 拉取文件，完成 Authenticode 签名后返回。
 3. 下载签名后的 exe 替换原始文件，重新计算 SHA256 和 Authenticode 状态。
 4. `SIGNPATH_API_TOKEN` Secret 未配置时，签名步骤通过 `if: steps.check-signpath.outputs.available == 'true'` 自动跳过，回退到 NotSigned。

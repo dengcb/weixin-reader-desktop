@@ -1131,20 +1131,14 @@ fn manifest_matches_host(plugin: &plugin_manager::PluginInfo, host: &str) -> boo
     plugin_manager::manifest_matches_host(plugin, host)
 }
 
-/// reader 引导允许列表：仅整页导航（MPA）型分栏站点需要把 reader.css 提前到
-/// 首绘——它们切章即整页导航（起点实证；七猫经日志反证：章节切换无任何
-/// content-disconnected 异常、断线换绑无效果，确认为每章重载），每章都会
-/// 重放「原生单栏首绘 → 插件就绪坍缩成双栏」闪烁。SPA 型分栏插件
-/// （fanqie/ireader）切章不换文档，由各自的过渡机制管理，不进此表。
-const READER_BOOT_PLUGINS: &[&str] = &["qidian", "qimao"];
-
 /// 首绘样式引导快照（纯函数，便于测试）：把已启用站点插件的
 /// hideNavbar/hideToolbar CSS 与站点设置打包成初始化脚本用的 JSON。
 /// 前端在 documentStart 同步套用、插件系统就绪后移除（见 boot_styles 模块），
-/// 让 zread 这类整页改造型站点不必等插件 IPC 加载完才塌陷成沉浸模式。
-/// 导航/工具栏两类与菜单开关一一对应；reader/wide 仅对允许列表内的 MPA
-/// 分栏站点携带（双栏偏好由前端在 documentStart 实时读 localStorage 判定，
-/// 不进快照）。progress 等运行态样式不进快照。
+/// 让整页改造型站点不必等插件 IPC 加载完才塌陷成沉浸模式。
+/// 导航/工具栏两类与菜单开关一一对应；reader/wide 由插件在 manifest.json 的
+/// `site.readerBoot: true` 声明且同时具备 `doubleColumn` 能力时携带
+/// （双栏偏好由前端在 documentStart 实时读 localStorage 判定，不进快照）。
+/// progress 等运行态样式不进快照。
 pub fn build_boot_snapshot_json(
     plugins: &[(
         plugin_manager::PluginInfo,
@@ -1160,7 +1154,7 @@ pub fn build_boot_snapshot_json(
         enabled.is_none_or(|ids| ids.iter().any(|value| value.as_str() == Some(plugin_id)))
     };
     let empty_sites = serde_json::Map::new();
-    // 只投影两个布尔开关：快照会被站点页面脚本读到，不得携带
+    // 只投影三个布局布尔开关：快照会被站点页面脚本读到，不得携带
     // lastReaderUrl 等跨站点数据。
     let site_settings: serde_json::Map<String, serde_json::Value> = settings
         .get("sites")
@@ -1191,7 +1185,7 @@ pub fn build_boot_snapshot_json(
         let want_navbar = caps.get("hideNavbar").and_then(serde_json::Value::as_bool) == Some(true);
         let want_toolbar =
             caps.get("hideToolbar").and_then(serde_json::Value::as_bool) == Some(true);
-        let want_reader = READER_BOOT_PLUGINS.contains(&plugin.id.as_str())
+        let want_reader = site.reader_boot
             && caps
                 .get("doubleColumn")
                 .and_then(serde_json::Value::as_bool)
@@ -1669,6 +1663,8 @@ mod tests {
                 shelf: None,
                 reader_pattern: "/reader/".to_string(),
                 boot_theme: None,
+                reader_boot: false,
+                progress_header_selector: None,
             }),
             capabilities: None,
             config_schema: None,
@@ -1730,7 +1726,7 @@ mod tests {
     }
 
     #[test]
-    fn boot_snapshot_embeds_reader_boot_only_for_mpa_allowlist() {
+    fn boot_snapshot_embeds_reader_boot_only_when_declared_in_manifest() {
         let mut styles = std::collections::BTreeMap::new();
         styles.insert(
             "reader.css".to_string(),
@@ -1743,51 +1739,54 @@ mod tests {
                 .to_string(),
         );
 
-        let mut qidian = web_plugin(json!("qidian.com"));
-        qidian.id = "qidian".to_string();
-        qidian.capabilities = Some(json!({ "doubleColumn": true }));
+        let mut mpa_site = web_plugin(json!("mpa.example.com"));
+        mpa_site.id = "mpa-site".to_string();
+        mpa_site.site.as_mut().unwrap().reader_boot = true;
+        mpa_site.capabilities = Some(json!({ "doubleColumn": true }));
 
         let settings = json!({
-            "global": { "enabledPlugins": ["qidian", "qimao", "fanqie"] },
-            "sites": { "qidian": { "readerWide": true } }
+            "global": { "enabledPlugins": ["mpa-site", "themed-site", "spa-site"] },
+            "sites": { "mpa-site": { "readerWide": true } }
         });
         let snapshot =
-            build_boot_snapshot_json(&[(qidian, styles.clone())], &settings).expect("snapshot");
-        assert!(snapshot.contains("atreader-qidian-paged"));
+            build_boot_snapshot_json(&[(mpa_site, styles.clone())], &settings).expect("snapshot");
+        assert!(snapshot.contains("atreader-mpa-site-paged"));
         assert!(snapshot.contains("/reader/"));
         assert!(snapshot.contains("column-count:2"));
         assert!(snapshot.contains("--ratio:90%"));
         assert!(snapshot.contains("\"readerWide\":true"));
 
-        // 七猫同为整页导航型分栏站点，一样进 reader 引导；并声明首绘主题
-        // 引导（SSR 硬编码 data-theme="default" 的站点在快照里带上描述符）。
-        let mut qimao = web_plugin(json!("qimao.com"));
-        qimao.id = "qimao".to_string();
-        qimao.capabilities = Some(json!({ "doubleColumn": true }));
-        qimao.site.as_mut().unwrap().boot_theme = Some(plugin_manager::PluginBootThemeConfig {
+        // 声明 readerBoot + bootTheme 的任意站点同样进 reader 引导与首绘主题引导
+        let mut themed_site = web_plugin(json!("themed.example.com"));
+        themed_site.id = "themed-site".to_string();
+        themed_site.capabilities = Some(json!({ "doubleColumn": true }));
+        let themed_cfg = themed_site.site.as_mut().unwrap();
+        themed_cfg.reader_boot = true;
+        themed_cfg.boot_theme = Some(plugin_manager::PluginBootThemeConfig {
             host_selector: ".reader-layout-theme".to_string(),
-            storage_key: "qimao_reader_setting_data".to_string(),
+            storage_key: "reader_setting_data".to_string(),
             attr: "data-theme".to_string(),
             value_path: "theme".to_string(),
         });
-        let snapshot =
-            build_boot_snapshot_json(&[(qimao, styles.clone())], &settings).expect("snapshot");
-        assert!(snapshot.contains("atreader-qimao-paged"));
+        let snapshot = build_boot_snapshot_json(&[(themed_site, styles.clone())], &settings)
+            .expect("snapshot");
+        assert!(snapshot.contains("atreader-themed-site-paged"));
         assert!(snapshot.contains(".reader-layout-theme"));
-        assert!(snapshot.contains("qimao_reader_setting_data"));
+        assert!(snapshot.contains("reader_setting_data"));
         // 深色加深覆盖随快照携带，首绘不再是站点原生灰。
         assert!(snapshot.contains("background-color: #0b0c0d"));
 
-        // SPA 分栏插件（fanqie/qimao/ireader）不在允许列表：双栏能力
-        // 再齐全也不带 reader 引导，且没有任何其他引导时整条目不生成。
-        let mut fanqie = web_plugin(json!("fanqie.com"));
-        fanqie.id = "fanqie".to_string();
-        fanqie.capabilities = Some(json!({ "doubleColumn": true }));
-        assert!(build_boot_snapshot_json(&[(fanqie, styles.clone())], &settings).is_none());
+        // 未声明 readerBoot 的 SPA 分栏插件：双栏能力再齐全也不带 reader 引导，
+        // 且没有任何其他引导时整条目不生成。
+        let mut spa_site = web_plugin(json!("spa.example.com"));
+        spa_site.id = "spa-site".to_string();
+        spa_site.capabilities = Some(json!({ "doubleColumn": true }));
+        assert!(build_boot_snapshot_json(&[(spa_site, styles.clone())], &settings).is_none());
 
-        // 允许列表命中但 doubleColumn 能力未声明 → 同样无 reader 引导。
-        let mut bare = web_plugin(json!("qidian.com"));
-        bare.id = "qidian".to_string();
+        // 声明了 readerBoot 但 doubleColumn 能力未声明 → 同样无 reader 引导。
+        let mut bare = web_plugin(json!("mpa.example.com"));
+        bare.id = "mpa-site".to_string();
+        bare.site.as_mut().unwrap().reader_boot = true;
         bare.capabilities = Some(json!({ "hideCursor": true }));
         assert!(build_boot_snapshot_json(&[(bare, styles)], &settings).is_none());
     }

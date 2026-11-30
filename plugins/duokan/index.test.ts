@@ -107,9 +107,9 @@ describe('DuokanPlugin', () => {
     expect(plugin.manifest.capabilities.hideToolbar).toBe(true);
     expect(plugin.manifest.capabilities.autoFlip).toBe(true);
     expect(plugin.manifest.capabilities.nativeTheme).toBe(true);
-    expect(plugin.manifest.capabilities.doubleColumn).toBeUndefined();
-    expect(plugin.manifest.capabilities.chapterNav).toBeUndefined();
-    expect(plugin.manifest.capabilities.progressTracker).toBeUndefined();
+    expect(plugin.manifest.capabilities.doubleColumn).toBeFalsy();
+    expect(plugin.manifest.capabilities.chapterNav).toBeFalsy();
+    expect(plugin.manifest.capabilities.progressTracker).toBe(true);
     expect(plugin.getReaderMenuItems()).toEqual(['hide_toolbar', 'auto_flip']);
     const { api } = createApi();
     plugin.onLoad(api);

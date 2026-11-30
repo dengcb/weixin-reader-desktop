@@ -3,7 +3,7 @@ use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -32,8 +32,8 @@ static LOCAL_BOOKS_LOCK: Mutex<()> = Mutex::new(());
 // 启动恢复时书已丢失：窗口就绪后弹确认框，避免 toast 在长文案下被截断。
 static STARTUP_MISSING_BOOK: Mutex<Option<(String, String)>> = Mutex::new(None);
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-// macOS 冷启动时 Opened 事件可能先于主窗口 setup 到达，先暂存路径。
-static PENDING_OPEN_BOOK: Mutex<Option<PathBuf>> = Mutex::new(None);
+// macOS 冷启动时 Opened 事件可能先于主窗口 setup 到达，先暂存路径列表（支持一次打开多本）。
+static PENDING_OPEN_BOOKS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -1101,12 +1101,35 @@ fn inspect_path(path: &Path) -> Result<LocalBookRecord, String> {
     Ok(record)
 }
 
-fn upsert_record<R: Runtime>(app: &AppHandle<R>, record: LocalBookRecord) -> Result<(), String> {
+fn upsert_records<R: Runtime>(
+    app: &AppHandle<R>,
+    records: Vec<LocalBookRecord>,
+) -> Result<(), String> {
+    if records.is_empty() {
+        return Ok(());
+    }
     with_document(app, |document| {
-        document.books.retain(|book| book.book_id != record.book_id);
-        document.books.push(record);
+        for mut record in records {
+            // 重复导入已自定义书名的书籍时保留用户修改的名称。
+            if let Some(existing) = document
+                .books
+                .iter()
+                .find(|book| book.book_id == record.book_id)
+            {
+                if existing.original_title.is_some() {
+                    record.title = existing.title.clone();
+                    record.original_title = existing.original_title.clone();
+                }
+            }
+            document.books.retain(|book| book.book_id != record.book_id);
+            document.books.push(record);
+        }
         Ok(((), true))
     })
+}
+
+fn upsert_record<R: Runtime>(app: &AppHandle<R>, record: LocalBookRecord) -> Result<(), String> {
+    upsert_records(app, vec![record])
 }
 
 #[cfg(target_os = "windows")]
@@ -1350,14 +1373,23 @@ pub fn open_book_by_id<R: Runtime>(app: &AppHandle<R>, book_id: &str) -> Result<
     }
 }
 
-/// 校验并导入一本书，随后把主窗口导航到本地阅读页。
-/// 文件选择框、窗口拖拽、系统文件关联等入口共用。
-pub fn open_book_from_path<R: Runtime>(app: &AppHandle<R>, path: &Path) -> Result<(), String> {
+/// 校验单本图书文件并构建入架记录（PDF 同步提取文本缓存，确保上架即保证可读）。
+fn import_book_record<R: Runtime>(
+    app: &AppHandle<R>,
+    path: &Path,
+) -> Result<LocalBookRecord, String> {
     let record = inspect_path(path)?;
-    // PDF 的文本提取（秒级）在打开流程执行并落缓存；失败即打开失败
+    // PDF 的文本提取（秒级）在导入流程执行并落缓存；纯扫描版或加密文件在此拒绝
     if record.format == LocalBookFormat::Pdf {
         extract_pdf_text(app, &record)?;
     }
+    Ok(record)
+}
+
+/// 校验并导入一本书，随后把主窗口导航到本地阅读页。
+/// 文件选择框、窗口拖拽、系统文件关联等入口共用。
+pub fn open_book_from_path<R: Runtime>(app: &AppHandle<R>, path: &Path) -> Result<(), String> {
+    let record = import_book_record(app, path)?;
     log::info!(target: "local-books", "history_upsert_start");
     log::info!(target: "frontend", "[LocalBooks] history_upsert_start");
     upsert_record(app, record.clone())?;
@@ -1386,6 +1418,185 @@ pub fn open_book_from_path<R: Runtime>(app: &AppHandle<R>, path: &Path) -> Resul
     Ok(())
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct BatchImportSummary {
+    imported: usize,
+    failures: Vec<(String, String)>,
+}
+
+fn path_display_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|value| value.to_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+/// 批量校验并上架多本本地图书（按 book_id 去重，一次持锁落盘）。
+/// 不因单本损坏/DRM 加密中断整批，失败项收集在 `failures` 中统一反馈。
+fn import_books_batch<R: Runtime>(app: &AppHandle<R>, paths: &[PathBuf]) -> BatchImportSummary {
+    let mut summary = BatchImportSummary::default();
+    let mut seen_ids = HashSet::new();
+    let mut records = Vec::new();
+    for path in paths {
+        match import_book_record(app, path) {
+            Ok(record) => {
+                if seen_ids.insert(record.book_id.clone()) {
+                    records.push(record);
+                }
+            }
+            Err(error) => {
+                log::warn!(
+                    target: "local-books",
+                    "batch_import_item_failed path={} error={error}",
+                    path.display()
+                );
+                summary
+                    .failures
+                    .push((path_display_name(path), local_error_toast(&error)));
+            }
+        }
+    }
+    if records.is_empty() {
+        return summary;
+    }
+    // 书架按 last_opened_at 降序展示：给先选中的书更高时间戳，保持批量导入顺序。
+    let base = now_millis();
+    let total = records.len() as u64;
+    for (index, record) in records.iter_mut().enumerate() {
+        record.last_opened_at = base.saturating_add(total.saturating_sub(index as u64));
+    }
+    let count = records.len();
+    match upsert_records(app, records) {
+        Ok(()) => {
+            summary.imported = count;
+            log::info!(
+                target: "local-books",
+                "batch_import_succeeded imported={} failed={}",
+                summary.imported,
+                summary.failures.len()
+            );
+            log::info!(
+                target: "frontend",
+                "[LocalBooks] batch_import_succeeded imported={} failed={}",
+                summary.imported,
+                summary.failures.len()
+            );
+        }
+        Err(error) => {
+            log::warn!(target: "local-books", "batch_import_save_failed error={error}");
+            summary
+                .failures
+                .push(("本地书架存储".to_string(), local_error_toast(&error)));
+        }
+    }
+    summary
+}
+
+fn format_batch_import_failure_message(imported: usize, failures: &[(String, String)]) -> String {
+    const MAX_LISTED: usize = 5;
+    let mut lines = Vec::new();
+    if imported > 0 {
+        lines.push(format!(
+            "已成功导入 {imported} 本图书，以下 {} 本未能导入：",
+            failures.len()
+        ));
+    } else {
+        lines.push(format!("以下 {} 本图书未能导入：", failures.len()));
+    }
+    for (name, reason) in failures.iter().take(MAX_LISTED) {
+        lines.push(format!("• {name}：{reason}"));
+    }
+    if failures.len() > MAX_LISTED {
+        lines.push(format!(
+            "……以及其余 {} 本文件",
+            failures.len() - MAX_LISTED
+        ));
+    }
+    lines.join("\n")
+}
+
+fn notify_batch_import_failures<R: Runtime>(
+    app: &AppHandle<R>,
+    imported: usize,
+    failures: &[(String, String)],
+) {
+    use tauri_plugin_dialog::MessageDialogKind;
+
+    if failures.is_empty() {
+        return;
+    }
+    let title = if imported > 0 {
+        "部分本地图书导入失败"
+    } else {
+        "无法导入本地图书"
+    };
+    app.dialog()
+        .message(format_batch_import_failure_message(imported, failures))
+        .title(title)
+        .kind(MessageDialogKind::Error)
+        .show(|_| {});
+}
+
+fn navigate_to_local_shelf<R: Runtime>(app: &AppHandle<R>, imported: usize) -> Result<(), String> {
+    ensure_default_settings(app);
+    let mut url = crate::local_shelf_page_url();
+    if imported > 0 {
+        url.set_query(Some(&format!("imported={imported}")));
+    }
+    crate::settings::update_setting(app, "global.lastSiteId", json!("local"))?;
+    crate::settings::update_setting(app, "sites.local.lastReaderUrl", Value::Null)?;
+    crate::menu::disable_reader_menu_items(app);
+    let window = app.get_webview_window("main").ok_or("主阅读窗口不存在")?;
+    let _ = window.set_theme(None);
+    let _ = window.set_background_color(Some(crate::menu::local_paper_color_for_url(app, &url)));
+    crate::menu::prime_local_look(app, &url);
+    window
+        .navigate(url)
+        .map_err(|error| format!("无法打开本地书架：{error}"))?;
+    Ok(())
+}
+
+/// 统一多本图书打开/导入入口（文件选择框、拖拽、文件关联共用）：
+/// - 单本：直接导入并进入阅读正文页（保持原有阅读流）；
+/// - 多本：批量上架全部有效图书；当前已在本地书架则原地刷新并提示，
+///   否则自动切到本地书架页展示刚上架的图书，失败项统一汇总提示。
+pub fn open_books_from_paths<R: Runtime>(app: &AppHandle<R>, paths: &[PathBuf]) {
+    if paths.is_empty() {
+        return;
+    }
+    if paths.len() == 1 {
+        if let Err(error) = open_book_from_path(app, &paths[0]) {
+            notify_open_failure(app, &error);
+        }
+        return;
+    }
+    let summary = import_books_batch(app, paths);
+    if summary.imported > 0 {
+        crate::commands::refresh_app_menu(app);
+        crate::local_covers::start_backfill(app);
+        let on_local_shelf = app
+            .get_webview_window("main")
+            .and_then(|window| window.url().ok())
+            .is_some_and(|url| crate::is_local_shelf_url(&url));
+        if on_local_shelf {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.emit(
+                    "local-books-updated",
+                    json!({
+                        "imported": summary.imported,
+                        "failed": summary.failures.len(),
+                    }),
+                );
+            }
+        } else if let Err(error) = navigate_to_local_shelf(app, summary.imported) {
+            log::warn!(target: "local-books", "navigate_to_local_shelf_failed error={error}");
+        }
+    }
+    notify_batch_import_failures(app, summary.imported, &summary.failures);
+}
+
 /// 打开失败时弹出原生错误框：错误文案较长，注入层的 200px toast 会被截断。
 pub fn notify_open_failure<R: Runtime>(app: &AppHandle<R>, error: &str) {
     use tauri_plugin_dialog::MessageDialogKind;
@@ -1406,22 +1617,22 @@ pub fn open_dialog<R: Runtime>(app: &AppHandle<R>) {
         .file()
         .add_filter("本地图书", &["txt", "epub", "mobi", "azw3", "pdf"])
         .set_title("打开本地图书")
-        .pick_file(move |selected| {
+        .pick_files(move |selected| {
             let Some(selected) = selected else {
                 log::info!(target: "local-books", "open_dialog_cancelled");
                 log::info!(target: "frontend", "[LocalBooks] open_dialog_cancelled");
                 return;
             };
-            let Ok(path) = selected.into_path() else {
+            let paths: Vec<PathBuf> = selected
+                .into_iter()
+                .filter_map(|file| file.into_path().ok())
+                .collect();
+            if paths.is_empty() {
                 log::warn!(target: "local-books", "open_dialog_path_conversion_failed");
                 log::warn!(target: "frontend", "[LocalBooks] open_dialog_path_conversion_failed");
                 return;
-            };
-            if let Err(error) = open_book_from_path(&app, &path) {
-                log::warn!(target: "local-books", "open_dialog_failed error={error}");
-                log::warn!(target: "frontend", "[LocalBooks] open_dialog_failed error={error}");
-                notify_open_failure(&app, &error);
             }
+            open_books_from_paths(&app, &paths);
         });
 }
 
@@ -1454,60 +1665,69 @@ fn book_path_from_argument(argument: &str, cwd: &Path) -> Option<PathBuf> {
     is_book_path(&path).then_some(path)
 }
 
-/// macOS RunEvent::Opened 入口：双击关联的 EPUB 或拖到 Dock 图标时接收文件 URL。
+fn collect_book_paths_from_arguments(arguments: &[String], cwd: &Path) -> Vec<PathBuf> {
+    arguments
+        .iter()
+        .filter_map(|argument| book_path_from_argument(argument, cwd))
+        .collect()
+}
+
+/// macOS RunEvent::Opened 入口：双击关联的 EPUB 或拖多本书到 Dock 图标时接收文件 URL。
 #[cfg(target_os = "macos")]
 pub fn handle_opened_urls<R: Runtime>(app: &AppHandle<R>, urls: &[tauri::Url]) {
-    let Some(path) = urls.iter().find_map(|url| {
-        (url.scheme() == "file")
-            .then(|| url.to_file_path().ok())
-            .flatten()
-            .filter(|path| is_book_path(path))
-    }) else {
-        return;
-    };
-    open_book_when_main_ready(app, path);
-}
-
-/// Windows/Linux 单实例回调与冷启动参数入口。
-pub fn handle_external_arguments<R: Runtime>(app: &AppHandle<R>, arguments: &[String], cwd: &Path) {
-    let Some(path) = arguments
+    let paths: Vec<PathBuf> = urls
         .iter()
-        .find_map(|argument| book_path_from_argument(argument, cwd))
-    else {
+        .filter_map(|url| {
+            (url.scheme() == "file")
+                .then(|| url.to_file_path().ok())
+                .flatten()
+                .filter(|path| is_book_path(path))
+        })
+        .collect();
+    if paths.is_empty() {
         return;
-    };
-    open_book_when_main_ready(app, path);
+    }
+    open_books_when_main_ready(app, paths);
 }
 
-fn open_book_when_main_ready<R: Runtime>(app: &AppHandle<R>, path: PathBuf) {
+/// Windows/Linux 单实例回调与冷启动参数入口（支持一次传入多本图书路径）。
+pub fn handle_external_arguments<R: Runtime>(app: &AppHandle<R>, arguments: &[String], cwd: &Path) {
+    let paths = collect_book_paths_from_arguments(arguments, cwd);
+    if paths.is_empty() {
+        return;
+    }
+    open_books_when_main_ready(app, paths);
+}
+
+fn open_books_when_main_ready<R: Runtime>(app: &AppHandle<R>, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
     if app.get_webview_window("main").is_none() {
-        if let Ok(mut pending) = PENDING_OPEN_BOOK.lock() {
-            *pending = Some(path);
+        if let Ok(mut pending) = PENDING_OPEN_BOOKS.lock() {
+            pending.extend(paths);
         }
         return;
     }
-    if let Err(error) = open_book_from_path(app, &path) {
-        notify_open_failure(app, &error);
-    }
+    open_books_from_paths(app, &paths);
 }
 
-/// 主窗口创建后调用：补开先于 setup 到达的关联文件。
+/// 主窗口创建后调用：补开先于 setup 到达的关联文件（支持多本）。
 pub fn drain_pending_open_book<R: Runtime>(app: &AppHandle<R>) {
-    let Ok(mut pending) = PENDING_OPEN_BOOK.lock() else {
+    let Ok(mut pending) = PENDING_OPEN_BOOKS.lock() else {
         return;
     };
-    let Some(path) = pending.take() else {
+    if pending.is_empty() {
         return;
-    };
+    }
+    let paths = std::mem::take(&mut *pending);
     drop(pending);
     log::info!(
         target: "local-books",
-        "pending_open_book_drained path={}",
-        path.display()
+        "pending_open_books_drained count={}",
+        paths.len()
     );
-    if let Err(error) = open_book_from_path(app, &path) {
-        notify_open_failure(app, &error);
-    }
+    open_books_from_paths(app, &paths);
 }
 
 fn local_error_toast(error: &str) -> String {
@@ -2803,5 +3023,99 @@ mod tests {
         file.set_len(MAX_TXT_FILE_SIZE + 1).unwrap();
         assert!(ensure_txt_size(&file.metadata().unwrap()).is_err());
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn collects_all_supported_book_paths_from_arguments() {
+        let cwd = Path::new("/tmp/local-books-multi-args");
+        let args = vec![
+            "app".to_string(),
+            "first.epub".to_string(),
+            "ignore.png".to_string(),
+            "second.txt".to_string(),
+            "third.pdf".to_string(),
+        ];
+        assert_eq!(
+            collect_book_paths_from_arguments(&args, cwd),
+            vec![
+                cwd.join("first.epub"),
+                cwd.join("second.txt"),
+                cwd.join("third.pdf"),
+            ]
+        );
+    }
+
+    #[test]
+    fn batch_import_deduplicates_preserves_order_and_collects_failures() {
+        let app_dir = test_path("batch-app");
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().identifier = format!(
+            "com.dengcb.reader.test.{}",
+            app_dir.file_name().unwrap().to_string_lossy()
+        );
+        let app = tauri::test::mock_builder().build(context).unwrap();
+
+        let first = test_path("alpha.txt");
+        let second = test_path("beta.txt");
+        let broken = test_path("broken.epub");
+        fs::write(&first, "第一章 第一本书").unwrap();
+        fs::write(&second, "第一章 第二本书").unwrap();
+        fs::write(&broken, b"not a zip archive").unwrap();
+
+        let summary = import_books_batch(
+            app.handle(),
+            &[first.clone(), broken.clone(), second.clone(), first.clone()],
+        );
+        assert_eq!(summary.imported, 2);
+        assert_eq!(summary.failures.len(), 1);
+        assert!(summary.failures[0].0.ends_with("broken.epub"));
+
+        let books = list_recent(app.handle());
+        assert_eq!(books.len(), 2);
+        // 保持批量导入的先后顺序（先选中的排在更前面）
+        let first_title = first.file_stem().unwrap().to_string_lossy().into_owned();
+        let second_title = second.file_stem().unwrap().to_string_lossy().into_owned();
+        assert_eq!(books[0].title, first_title);
+        assert_eq!(books[1].title, second_title);
+
+        // 重命名后再次批量导入同一文件，不覆盖用户自定义书名
+        let alpha_id = books[0].book_id.clone();
+        update_record(app.handle(), &alpha_id, |record| {
+            record.original_title = Some(record.title.clone());
+            record.title = "我的自定义书名".to_string();
+            Ok(((), true))
+        })
+        .unwrap();
+        let reimport = import_books_batch(app.handle(), &[first.clone(), second.clone()]);
+        assert_eq!(reimport.imported, 2);
+        assert!(reimport.failures.is_empty());
+        let after = list_recent(app.handle());
+        let renamed = after.iter().find(|book| book.book_id == alpha_id).unwrap();
+        assert_eq!(renamed.title, "我的自定义书名");
+        assert_eq!(renamed.original_title.as_deref(), Some(first_title.as_str()));
+
+        let _ = fs::remove_file(&first);
+        let _ = fs::remove_file(&second);
+        let _ = fs::remove_file(&broken);
+        if let Ok(config_dir) = app.path().app_config_dir() {
+            let _ = fs::remove_dir_all(config_dir);
+        }
+        let _ = fs::remove_dir_all(&app_dir);
+    }
+
+    #[test]
+    fn batch_import_failure_message_summarizes_long_lists() {
+        let failures: Vec<(String, String)> = (1..=7)
+            .map(|index| (format!("book-{index}.epub"), "损坏".to_string()))
+            .collect();
+        let partial = format_batch_import_failure_message(3, &failures);
+        assert!(partial.contains("已成功导入 3 本图书"));
+        assert!(partial.contains("book-5.epub"));
+        assert!(!partial.contains("book-6.epub"));
+        assert!(partial.contains("其余 2 本文件"));
+
+        let all_failed = format_batch_import_failure_message(0, &failures[..2]);
+        assert!(all_failed.contains("以下 2 本图书未能导入"));
+        assert!(!all_failed.contains("其余"));
     }
 }

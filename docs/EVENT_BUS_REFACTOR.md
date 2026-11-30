@@ -20,11 +20,12 @@
 |---|---|---:|---|
 | `ROUTE_CHANGED` | 状态 | 是 | Managers、ProgressTracker |
 | `TITLE_CHANGED` | 状态 | 是 | 标题相关模块 |
-| `PROGRESS_UPDATED` | 状态 | 是 | ProgressBar |
+| `PROGRESS_UPDATED` | 状态 | 是 | ProgressBar、ReadingPercentManager |
 | `DOUBLE_COLUMN_CHANGED` | 状态 | 是 | 布局相关模块 |
 | `SETTINGS_UPDATED` | 状态 | 是 | 设置同步 |
-| `CHAPTER_CHANGED` | 瞬时 | 否 | ProgressTracker、ProgressBar |
+| `CHAPTER_CHANGED` | 瞬时 | 否 | ProgressTracker、ProgressBar、ReadingPercentManager |
 | `PAGE_TURN_DIRECTION` | 瞬时 | 否 | ProgressTracker |
+| `READER_COMMAND` | 瞬时 | 否 | RemoteManager（原生菜单翻页/切章，在线与本地页共用） |
 | `TAURI_WINDOW_EVENT` | 瞬时 | 否 | 窗口事件消费者 |
 
 每个状态事件最多保留 10 条历史。瞬时翻页事件不保存历史，避免长时间阅读时积累无价值对象。
@@ -187,7 +188,7 @@ ProgressBar 使用 `onWithHistory(PROGRESS_UPDATED)` 缓存最近进度。微信
 运行：
 
 ```bash
-bun test
+bun test --isolate
 bun run typecheck
 ```
 

@@ -1,0 +1,167 @@
+/*
+ * @foundation 掌阅书架页系统深色模式（跟随 prefers-color-scheme: dark）
+ *
+ * 掌阅 PC 端声明了 nativeTheme（避免反色滤镜破坏封面图与正文排版），
+ * 其书架页（/ 与 /bookshelf）本身未声明页面底色，在深色系统下透出深炭窗底，
+ * 但标题、书名、册数与操作按钮仍写死黑色（--text-black-* / #111），形成黑底黑字。
+ *
+ * 本文件严格限定在书架页作用域（.bookshelf 与 html.atreader-ireader-shelf）：
+ * - 不触碰 /reader/* 阅读正文页（阅读页继续由插件工具栏的日/夜间开关独立控制）；
+ * - 不触碰 /login 登录扫码页（保持二维码白底清晰可扫）；
+ * - 经 Rust 首绘快照（theme-night.css）在 documentStart 即可同步注入，首帧即白字。
+ */
+
+/* 仅书架页声明双色系，让原生滚动条与表单控件同步跟随系统明暗 */
+html.atreader-ireader-shelf {
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  /* 书架页画布显式兜底为深炭灰（保证 macOS / Windows 一致，绝不出现白底白字） */
+  html.atreader-ireader-shelf,
+  html.atreader-ireader-shelf body {
+    color-scheme: dark;
+    background-color: #18191b !important;
+    color: rgba(255, 255, 255, 0.88) !important;
+  }
+
+  /* 统一覆写掌阅书架页的黑色文字设计变量为柔和白阶 */
+  html.atreader-ireader-shelf body,
+  html.atreader-ireader-shelf body[data-theme="zhangyue"],
+  .bookshelf {
+    --text-black: #ffffff;
+    --text-black-1: rgba(255, 255, 255, 0.92);
+    --text-black-2: rgba(255, 255, 255, 0.88);
+    --text-black-3: rgba(255, 255, 255, 0.68);
+    --text-black-4: rgba(255, 255, 255, 0.5);
+  }
+
+  /* 顶部导航栏：Logo 反相保留彩色书标并使「掌阅」黑字变白，用户名显式提亮 */
+  .bookshelf .nav .main-content .logo {
+    filter: invert(1) hue-rotate(180deg);
+  }
+
+  .bookshelf .nav .main-content .login-user,
+  .bookshelf .nav .main-content .login-user span {
+    color: rgba(255, 255, 255, 0.88) !important;
+  }
+
+  .bookshelf .nav.underline::after {
+    background-color: rgba(255, 255, 255, 0.1) !important;
+  }
+
+  /* 书架标题（「我的书架」与分组名）及返回分组按钮（覆盖原生 #111 !important） */
+  .bookshelf .bookshelf-title,
+  .bookshelf .bookshelf-title button,
+  .bookshelf .bookshelf-title button .zy-icon {
+    color: rgba(255, 255, 255, 0.92) !important;
+  }
+
+  /* 书架右侧操作按钮（「传书到手机」「书籍同步提示」等）及空态/弹窗文本按钮 */
+  .bookshelf .bookshelf-action .zy-btn,
+  .bookshelf .zy-btn.text,
+  .bookshelf .zy-btn.underline {
+    color: rgba(255, 255, 255, 0.78) !important;
+  }
+
+  .bookshelf .bookshelf-action .zy-btn:not(.disabled):hover,
+  .bookshelf .zy-btn.text:not(.disabled):hover,
+  .bookshelf .zy-btn.underline:not(.disabled):hover {
+    color: #ffffff !important;
+  }
+
+  .bookshelf .zy-btn.fill {
+    background-color: rgba(255, 255, 255, 0.08) !important;
+    color: rgba(255, 255, 255, 0.85) !important;
+  }
+
+  .bookshelf .zy-btn.fill:not(.disabled):hover {
+    background-color: rgba(255, 255, 255, 0.14) !important;
+  }
+
+  /* 书籍卡片与分组文件夹：书名亮白、作者/册数柔和灰白，封面原色不变 */
+  .bookshelf .book-item .book-name {
+    color: rgba(255, 255, 255, 0.9) !important;
+  }
+
+  .bookshelf .book-item .book-author,
+  .bookshelf .book-item .book-desc {
+    color: rgba(255, 255, 255, 0.55) !important;
+  }
+
+  .bookshelf .book-item.bg {
+    background-color: rgba(255, 255, 255, 0.06) !important;
+  }
+
+  .bookshelf .book-item .cover::after,
+  .bookshelf .book-item .cover-wrapper::after,
+  .bookshelf .book-item .cover-wrapper .cover::after {
+    border-color: rgba(255, 255, 255, 0.1) !important;
+  }
+
+  .bookshelf .book-item .cover-wrapper {
+    background-color: rgba(255, 255, 255, 0.06) !important;
+  }
+
+  /* 空书架提示、加载文案与页脚版权 */
+  .bookshelf .empty-tips,
+  .bookshelf .empty-container,
+  .bookshelf .loading-tip {
+    color: rgba(255, 255, 255, 0.6) !important;
+  }
+
+  .bookshelf .empty-container .empty-action button {
+    color: rgba(255, 255, 255, 0.82) !important;
+  }
+
+  .bookshelf .copy-right,
+  .bookshelf .copy-right a {
+    color: rgba(255, 255, 255, 0.42) !important;
+  }
+
+  .bookshelf .copy-right a:hover {
+    color: rgba(255, 255, 255, 0.75) !important;
+  }
+
+  /* 书架页浮层：退出登录下拉菜单与「书籍同步提示」弹窗 */
+  html.atreader-ireader-shelf .el-dropdown-menu {
+    background-color: #242628 !important;
+    border-color: rgba(255, 255, 255, 0.12) !important;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45) !important;
+  }
+
+  html.atreader-ireader-shelf .el-dropdown-menu .el-dropdown-menu__item,
+  html.atreader-ireader-shelf .el-dropdown-menu .logout {
+    color: rgba(255, 255, 255, 0.86) !important;
+  }
+
+  html.atreader-ireader-shelf .el-dropdown-menu .el-dropdown-menu__item:hover {
+    background-color: rgba(255, 255, 255, 0.08) !important;
+    color: #ffffff !important;
+  }
+
+  html.atreader-ireader-shelf .modal {
+    background-color: #242628 !important;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.88) !important;
+  }
+
+  html.atreader-ireader-shelf .modal .modal-title,
+  html.atreader-ireader-shelf .sync-tip-container .content {
+    color: rgba(255, 255, 255, 0.9) !important;
+  }
+
+  html.atreader-ireader-shelf .sync-tip-container .tips {
+    color: rgba(255, 255, 255, 0.58) !important;
+  }
+
+  html.atreader-ireader-shelf .modal .close-btn,
+  html.atreader-ireader-shelf .modal .close-btn i {
+    color: rgba(255, 255, 255, 0.68) !important;
+  }
+
+  html.atreader-ireader-shelf .modal .close-btn:hover {
+    background-color: rgba(255, 255, 255, 0.1) !important;
+    color: #ffffff !important;
+  }
+}

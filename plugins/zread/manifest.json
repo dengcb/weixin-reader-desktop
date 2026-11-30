@@ -1,7 +1,7 @@
 {
   "id": "zread",
   "name": "Zread",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Zread（zread.ai）深度 Wiki 阅读增强：沉浸模式、隐藏导航栏与滚动翻页",
   "author": "艾特阅读团队",
   "homepage": "https://github.com/dengcb/weixin-reader-desktop",

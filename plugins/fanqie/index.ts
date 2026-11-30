@@ -13,13 +13,15 @@
  * 6. 进度追踪：记录/恢复上次阅读位置；页码指示器常显，不受开关控制。
  */
 
+import manifest from './manifest.json';
 import type {
   BookProgress,
   PluginAPI,
   PluginManifest,
   PluginStyles,
-  ReaderPlugin,
 } from '../../src/scripts/core/plugin_types';
+import { BaseWebPlugin } from '../shared/web_plugin_base';
+import { createTocController, findDeepestByText } from '../shared/toc_controller';
 import {
   FANQIE_PAGED_CLASS,
   FanqiePaginator,
@@ -51,34 +53,6 @@ const DOUBLE_COLUMN_ICON = `
       stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
   </svg>`;
 
-// 运行时代码中不内联 manifest 的 base64 图标，避免插件编辑器顶部出现超长数据行。
-const FANQIE_RUNTIME_MANIFEST: PluginManifest = {
-  id: 'fanqie',
-  name: '番茄小说',
-  version: '1.0.2',
-  description: '番茄小说网站支持插件（官方范例）',
-  author: '艾特阅读团队',
-  homepage: 'https://github.com/dengcb/weixin-reader-desktop',
-  sourceType: 'web',
-  renderMode: 'webview',
-  site: {
-    domain: ['fanqienovel.com'],
-    homeUrl: 'https://fanqienovel.com/',
-    readerPattern: '/reader/',
-  },
-  capabilities: {
-    wideMode: true,
-    hideToolbar: true,
-    autoFlip: true,
-    chapterNav: true,
-    progressTracker: true,
-    doubleColumn: true,
-    hideNavbar: true,
-    hideCursor: true,
-    remoteControl: true,
-  },
-};
-
 type ChapterNavigationEvent = KeyboardEvent & {
   __atreaderChapterNavigation?: boolean;
 };
@@ -96,11 +70,29 @@ interface FanqieChapterData {
   preItemId?: string;
 }
 
-export class FanqiePlugin implements ReaderPlugin {
-  readonly manifest = FANQIE_RUNTIME_MANIFEST;
+export class FanqiePlugin extends BaseWebPlugin {
+  protected override readonly tocController = createTocController({
+    mode: 'click',
+    siteId: 'fanqie',
+    findTrigger: (doc) => {
+      const icon = doc.querySelector<HTMLElement>('.muyeicon-icon-chapter-menu');
+      const item = icon?.closest('.reader-toolbar-item') as HTMLElement | null;
+      return (
+        item
+        ?? findDeepestByText(doc, '.reader-toolbar', '目录')
+        ?? findDeepestByText(doc, null, '目录')
+      );
+    },
+    textFallback: false,
+    panelSelector: '.reader-catalog',
+    clickMode: 'synthetic',
+  });
 
-  private api: PluginAPI | null = null;
   private paginator: FanqiePaginator | null = null;
+
+  constructor() {
+    super(manifest as PluginManifest);
+  }
   private cleanupFunctions: Array<() => void> = [];
   private restoreGeneration = 0;
   private positionReady = false;
@@ -180,24 +172,13 @@ export class FanqiePlugin implements ReaderPlugin {
     this.api = null;
   }
 
-  isReaderPage(): boolean {
+  override isReaderPage(): boolean {
     return window.location.pathname.includes('/reader/');
   }
 
-  isHomePage(): boolean {
+  override isHomePage(): boolean {
     const pathname = window.location.pathname;
     return pathname === '/' || pathname === '' || pathname.startsWith('/library');
-  }
-
-  matchesDomain(): boolean {
-    const hostname = window.location.hostname;
-    const domains = Array.isArray(this.manifest.site?.domain)
-      ? this.manifest.site.domain
-      : [this.manifest.site?.domain];
-    return domains.some(domain =>
-      typeof domain === 'string'
-      && (hostname === domain || hostname.endsWith(`.${domain}`))
-    );
   }
 
   nextPage(): void {
@@ -561,12 +542,6 @@ export class FanqiePlugin implements ReaderPlugin {
   private removeLayoutToggle(): void {
     this.layoutToggleButton?.remove();
     this.layoutToggleButton = null;
-  }
-
-  private applyStyleFile(id: string, css: string, enabled: boolean): void {
-    if (!this.api) return;
-    if (enabled && css) this.api.style.inject(id, css);
-    else this.api.style.remove(id);
   }
 
   private fixViewport(): void {

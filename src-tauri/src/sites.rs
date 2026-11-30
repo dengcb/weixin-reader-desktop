@@ -305,6 +305,8 @@ mod tests {
                 shelf: None,
                 reader_pattern: "/reader/".to_string(),
                 boot_theme: None,
+                reader_boot: false,
+                progress_header_selector: None,
             }),
             capabilities: None,
             config_schema: None,

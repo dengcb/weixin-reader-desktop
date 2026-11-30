@@ -24,16 +24,18 @@
  * 不复制正文、不破解字体，也不抓取或导出内容。
  */
 
+import manifest from './manifest.json';
 import type {
   BookProgress,
   PluginAPI,
   PluginManifest,
   PluginStyles,
-  ReaderPlugin,
 } from '../../src/scripts/core/plugin_types';
 // api.log 是 console-only 实现（core/logger.ts），落文件诊断必须走 logToFile
 import { logToFile, ensureFontCache } from '../../src/scripts/core/tauri';
 import { setSiteReadinessProbe } from '../../src/scripts/core/site_switch_loading';
+import { BaseWebPlugin } from '../shared/web_plugin_base';
+import { createTocController } from '../shared/toc_controller';
 import {
   armReaderEntryWatchdog,
   stylesheetsReady,
@@ -45,6 +47,8 @@ import {
 const IREADER_PAGED_CLASS = 'atreader-ireader-paged';
 const IREADER_NO_TRANSITION_CLASS = 'atreader-ireader-no-transition';
 const IREADER_DARK_CLASS = 'atreader-ireader-dark';
+/** 书架页根元素标记类：用于隔离 theme-night.css 的深色文字与浮层规则，不污染阅读页与登录页。 */
+const IREADER_SHELF_ROOT_CLASS = 'atreader-ireader-shelf';
 const IREADER_CONTENT_SELECTOR = '.reader-content';
 const PREVIOUS_CHAPTER_FLAG = 'atreader-ireader-open-previous-at-end';
 const CHAPTER_START_FLAG = 'atreader-ireader-open-chapter-at-start';
@@ -141,34 +145,6 @@ const FONT_ICON = `
       stroke-width="1.5" stroke-linecap="round"/>
   </svg>`;
 
-// 运行时代码中不内联 manifest 的 base64 图标，避免插件编辑器顶部出现超长数据行。
-const IREADER_RUNTIME_MANIFEST: PluginManifest = {
-  id: 'ireader',
-  name: '掌阅',
-  version: '1.0.1',
-  description: '掌阅 PC 网页版网站支持插件（官方）',
-  author: '艾特阅读团队',
-  homepage: 'https://github.com/dengcb/weixin-reader-desktop',
-  sourceType: 'web',
-  renderMode: 'webview',
-  site: {
-    domain: ['pc.ireader.com'],
-    homeUrl: 'https://pc.ireader.com/',
-    readerPattern: '/reader/\\d+',
-  },
-  capabilities: {
-    wideMode: true,
-    autoFlip: true,
-    chapterNav: true,
-    doubleColumn: true,
-    hideToolbar: true,
-    // 进度追踪：记录/恢复上次阅读位置；页码指示器常显，不受开关控制。
-    progressTracker: true,
-    // 深浅由本插件控制（深色主题样式），壳层不得注入反色滤镜。
-    nativeTheme: true,
-  },
-};
-
 /** 生成登录态持久化改写串。独立导出便于单测断言属性。 */
 export function buildPinCookieString(value: string): string {
   return `${LOGIN_COOKIE}=${value}; Max-Age=${PIN_MAX_AGE_SECONDS}; path=/`;
@@ -192,11 +168,29 @@ export function nextSiteBack(
   return { url: homeUrl, trail: [] };
 }
 
-export class IreaderPlugin implements ReaderPlugin {
-  readonly manifest = IREADER_RUNTIME_MANIFEST;
+export class IreaderPlugin extends BaseWebPlugin {
+  // 掌阅原生目录抽屉通过 opacity 显隐，打开时再点目录键会关掉抽屉；
+  // toolbar.css 负责插件自绘工具栏样式，绝不临时禁用。
+  protected override readonly tocController = createTocController({
+    mode: 'click',
+    siteId: 'ireader',
+    triggerSelectors: ['.atreader-ireader-toolbar button[data-role="catalog"]'],
+    textFallback: { scope: null, label: '目录' },
+    isOpen: (doc) => {
+      const drawer = doc.querySelector<HTMLElement>('.directory-wrapper');
+      if (!drawer) return false;
+      const opacity = doc.defaultView?.getComputedStyle(drawer).opacity;
+      return !!opacity && Number(opacity) > 0.5;
+    },
+    clickMode: 'synthetic',
+    toolbarStyleId: null,
+  });
 
-  private api: PluginAPI | null = null;
   private paginator: ColumnPaginator | null = null;
+
+  constructor() {
+    super(manifest as PluginManifest);
+  }
   private diagnosticsTimers: number[] = [];
   /**
    * 首次分页绑定推迟到 window.load 之后：掌阅阅读页会 SSR 出正文，Nuxt
@@ -333,38 +327,26 @@ export class IreaderPlugin implements ReaderPlugin {
     this.paginator?.destroy();
     this.paginator = null;
     document.body?.classList.remove(IREADER_PAGED_CLASS, IREADER_DARK_CLASS);
+    document.documentElement?.classList.remove(IREADER_SHELF_ROOT_CLASS);
     this.removeToolbar();
     this.removeFontPanel();
     this.cleanupFunctions.forEach(cleanup => cleanup());
     this.cleanupFunctions = [];
 
     if (this.api) {
-      for (const id of ['reader', 'wide', 'dark', 'font', 'toolbar', 'progress']) {
-        this.api.style.remove(id);
-      }
+      this.removeStyleFiles(['reader', 'wide', 'dark', 'theme-night', 'font', 'toolbar', 'progress']);
       this.api.log.info('Ireader plugin unloaded');
     }
     this.api = null;
   }
 
-  isReaderPage(): boolean {
+  override isReaderPage(): boolean {
     return /^\/reader\/\d+/.test(window.location.pathname);
   }
 
-  isHomePage(): boolean {
+  override isHomePage(): boolean {
     const pathname = window.location.pathname;
     return pathname === '/' || pathname === '' || pathname === '/bookshelf';
-  }
-
-  matchesDomain(): boolean {
-    const hostname = window.location.hostname;
-    const domains = Array.isArray(this.manifest.site?.domain)
-      ? this.manifest.site.domain
-      : [this.manifest.site?.domain];
-    return domains.some(domain =>
-      typeof domain === 'string'
-      && (hostname === domain || hostname.endsWith(`.${domain}`))
-    );
   }
 
   nextPage(): void {
@@ -416,6 +398,7 @@ export class IreaderPlugin implements ReaderPlugin {
       custom: {
         reader: file('reader.css'),
         dark: file('dark.css'),
+        nightTone: file('theme-night.css'),
         font: this.buildFontCss(),
         toolbar: file('toolbar.css'),
         progress: file('progress.css'),
@@ -1231,6 +1214,12 @@ export class IreaderPlugin implements ReaderPlugin {
 
   private applySettings(settings: Record<string, unknown>): void {
     if (!this.api) return;
+    const onShelfPage = this.isHomePage();
+    document.documentElement?.classList.toggle(IREADER_SHELF_ROOT_CLASS, onShelfPage);
+    // 书架页系统深色模式：样式内用 @media (prefers-color-scheme: dark) 自动跟随系统明暗，
+    // 浅色系统下天然惰性；离开书架（阅读页/登录页）立即移除，互不干扰。
+    this.applyStyleFile('theme-night', this.getStyleFile('theme-night.css'), onShelfPage);
+
     if (!this.isReaderPage()) {
       this.paginator?.disable();
       this.disarmWatchdog?.();
@@ -1281,12 +1270,6 @@ export class IreaderPlugin implements ReaderPlugin {
 
     void this.ensureFontSource();
     this.scheduleContentDiagnostics();
-  }
-
-  private applyStyleFile(id: string, css: string, enabled: boolean): void {
-    if (!this.api) return;
-    if (enabled && css) this.api.style.inject(id, css);
-    else this.api.style.remove(id);
   }
 }
 

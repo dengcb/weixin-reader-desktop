@@ -932,12 +932,27 @@ class LocalReader implements LocalReaderController {
     }, 500);
   }
 
-  private persistProgressNow(): void {
-    if (!this.ready || settingsStore.getGlobal().lastPage === false || !this.metadata || !this.book) return;
-    void invoke('save_local_reading_progress', {
+  private persistProgressNow(): Promise<void> {
+    if (!this.ready || settingsStore.getGlobal().lastPage === false || !this.metadata || !this.book) {
+      return Promise.resolve();
+    }
+    return invoke('save_local_reading_progress', {
       bookId: this.bookId,
       progress: this.currentProgress(),
-    }).catch(error => console.warn('[LocalReader] 无法保存阅读进度', error));
+    }).then(() => undefined, error => {
+      console.warn('[LocalReader] 无法保存阅读进度', error);
+    });
+  }
+
+  /** 返回本地图书书架：先落盘当前进度再导航，确保书架卡片展示最新阅读百分比。 */
+  private async goToShelf(): Promise<void> {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    this.closePanels();
+    await this.persistProgressNow();
+    window.location.href = `${window.location.origin}/local-shelf`;
   }
 
   private progressTarget(progress: LocalProgress): { index: number; anchor?: unknown } {
@@ -1086,6 +1101,10 @@ class LocalReader implements LocalReaderController {
   }
 
   private bindUI(): void {
+    document.getElementById('homeLink')?.addEventListener('click', (event) => {
+      event.preventDefault();
+      void this.goToShelf();
+    });
     element('columnButton').addEventListener('click', () => {
       if (this.fixedLayout) return;
       void this.updateTypography({ columnMode: this.typography.columnMode === 'double' ? 'single' : 'double' });
@@ -1661,8 +1680,7 @@ class LocalReader implements LocalReaderController {
         // 否则长按 0.5 秒内会先误触发一次导航栏开关
         this.handleButtonHold(button, phase, true,
           () => {
-            this.closePanels();
-            window.location.href = `${window.location.origin}/local-shelf`;
+            void this.goToShelf();
           },
           () => {
             localReaderLog('system_action', { action: 'toggle-navbar' });
@@ -1726,6 +1744,8 @@ class LocalReader implements LocalReaderController {
       localReaderLog('key_event', { key: event.key, code: event.code, keyCode: event.keyCode });
       const target = event.target as HTMLElement;
       if (target.matches('input, select, textarea') || target.isContentEditable) return;
+      // 键盘 Tab 聚焦顶栏「首页」链接时放行回车，由原生链接/点击事件回到本地书架
+      if (event.key === 'Enter' && target.closest?.('#homeLink')) return;
       if (event.key === 'Escape') { this.closePanels(); return; }
       // 主页键：系统键盘路径只拦截（防默认滚动与短按双触发）；短按显隐
       // 导航栏、长按开书架统一由 HID 长按分流裁决（与站点侧 Home 处理一致）

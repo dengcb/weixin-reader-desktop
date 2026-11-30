@@ -3,52 +3,12 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeIfChanged } from './write-if-changed';
+import { assertWebkitCompatible } from './webkit-guard';
 
 const rootDir = process.cwd();
 const generatedPath = join(rootDir, 'src', 'scripts', 'inject.js');
 const tempDir = mkdtempSync(join(tmpdir(), 'weixin-reader-inject-'));
 const tempPath = join(tempDir, 'inject.js');
-
-// [atreader] WebKit 兼容守卫：详见 docs/WEBKIT_COMPATIBILITY.md。
-// (?< 后非 ASCII 字母涵盖 lookbehind（(?<= / (?<!)）与非 ASCII 命名组，
-// 两者均会让 Safari < 16.4 的 WebKit 在脚本解析阶段抛 SyntaxError，整页白屏。
-// 若因字符串字面量误报，改写为 '\\(\\?<' 拼接形式规避，不要移除守卫。
-const assertWebkitCompatible = (label: string, code: string): void => {
-  if (/\(\?<(?![A-Za-z])/.test(code)) {
-    throw new Error(
-      `${label} 含旧 WebKit（Safari < 16.4）无法解析的正则语法（lookbehind 或非 ASCII 命名组），已中止。详见 docs/WEBKIT_COMPATIBILITY.md`,
-    );
-  }
-  // Safari < 17.4 及其他缺失 API 黑名单（完整清单见 docs/WEBKIT_COMPATIBILITY.md）。
-  // 字符串字面量误报时改写拼接规避，不要移除守卫。
-  for (const api of [
-    'Object.groupBy',
-    'Map.groupBy',
-    'withResolvers',
-    'AbortSignal.any',
-    'Promise.try',
-    'RegExp.escape',
-    'Array.fromAsync',
-    '.toSorted(',
-    '.toReversed(',
-    '.toSpliced(',
-  ]) {
-    if (code.includes(api)) {
-      throw new Error(
-        `${label} 含旧 WebKit 缺失的 API：${api}（Safari 17.4+ / 16+），已中止。详见 docs/WEBKIT_COMPATIBILITY.md 禁用清单`,
-      );
-    }
-  }
-  // [dev.6 事故守卫] 初始化脚本以经典脚本（AddScriptToExecuteOnDocumentCreated）
-  // 执行：任何顶层 export/import 语句都是语法错误，整个注入静默死亡
-  // （快捷键/样式面板/AppRuntime 全挂）。bun build 只在源码含 export 时
-  // 保留它——一旦产物尾部出现 export{...} 或顶层 export 声明即中止。
-  if (/(?:^|[;\n])\s*(?:export\s*[{*]|import\s*[({'"*])/.test(code)) {
-    throw new Error(
-      `${label} 含顶层 import/export 语句——WebView2 初始化脚本是经典脚本上下文，模块语法会导致整个注入解析失败（dev.6 回归根因）。可测单元放独立模块再引用，不要从 inject 源 re-export。`,
-    );
-  }
-};
 
 try {
   const build = spawnSync(

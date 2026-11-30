@@ -1,13 +1,13 @@
 # 测试与验收指南
 
-本文描述当前测试体系。最后核对日期：2026-11-02。
+本文描述当前测试体系。最后核对日期：2026-11-30。
 
 ## 当前结果
 
 | 层级 | 结果 | 说明 |
 |---|---:|---|
-| Bun DOM/契约测试 | 611 通过 | 63 个 TypeScript 测试文件，happy-dom + Tauri 静态契约 |
-| Rust 单元测试 | 145 通过 | 设置、阅读位置、插件安全、命令边界、启动/菜单/更新、语音翻页触发判定、遥控器 HID/语音、插件更新版本比较与 Tauri mock |
+| Bun DOM/契约测试 | 656 通过 | 70 个 TypeScript 测试文件，happy-dom + Tauri/插件构建静态契约 |
+| Rust 单元测试 | 162 通过 | 设置、阅读位置、插件安全、首绘快照热刷新、切站过场缩放抵消、命令边界、启动/菜单/更新、语音翻页触发判定、遥控器 HID/语音、插件更新版本比较与 Tauri mock |
 | Rust 集成测试 | 6 通过 | `src-tauri/tests/plugin_test.rs` |
 | 真机硬件测试 | 1 忽略 | 需要真实 macOS 显示会话 |
 | 模拟 E2E | 6 通过 | Python Playwright + 临时 Chromium，本地 `test-page.html` |
@@ -24,6 +24,7 @@ bun run check:version
 bun run typecheck
 bun test --isolate
 bun run check:ipc
+bun run check:plugins
 bun run build
 git diff --exit-code -- src/scripts/inject.js
 cargo test --manifest-path src-tauri/Cargo.toml --locked
@@ -35,8 +36,9 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 2. TypeScript 严格检查无错误。
 3. 前端架构、生命周期和 DOM 行为回归通过。`--isolate` 必须带：每个测试文件独立全局对象，否则跨文件单例/状态泄漏会让部分用例（如 ChapterManager）在共享环境下假失败。
 4. IPC handler、AppManifest、permission 和 Capability 一致。
-5. `inject.js` 与 TypeScript 源码的生成结果一致，`dist/` 可构建。
-6. Rust 测试通过；平台 job 继续验证实际 macOS 与 Windows 构建。
+5. 外部插件源码契约、Safari 15.x WebKit 兼容守卫以及 `.atrd` / `plugins/index.json` 一致。
+6. `inject.js` 与 TypeScript 源码的生成结果一致，`dist/` 可构建。
+7. Rust 测试通过；平台 job 继续验证实际 macOS 与 Windows 构建。
 
 ## Bun DOM 测试
 
@@ -78,7 +80,10 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 | `site_switch_loading.test.ts` | 书城切换时加载层的注入与清理 |
 | `fullscreen_exit_button.test.ts` | 全屏退出按钮的显隐与点击行为 |
 | `iframe_keyboard.test.ts` / `iframe_keyboard_early_injection.test.ts` | 同源 iframe 键盘转发与早注入时序 |
-| `boot_styles.test.ts` / `inject_classic_script.test.ts` | 注入层引导样式与经典脚本注入契约 |
+| `boot_styles.test.ts` / `inject_classic_script.test.ts` | 首绘引导样式、`__ATREADER_REAPPLY_BOOT__` 热重算与经典脚本注入契约 |
+| `reader_toc.test.ts` / `reading_percent_manager.test.ts` | 零硬编码目录兜底、8 站插件目录控制器与声明式进度标题行锚点 |
+| `plugins/shared/web_plugin_base.test.ts` / `toc_controller.test.ts` | `BaseWebPlugin` 公共基座与声明式 `createTocController` 三模式行为 |
+| `scripts/__tests__/webkit_guard.test.ts` / `test/plugin_build_check.test.ts` | 共享 WebKit 守卫、插件构建图标剥离/静态体检与 `dev:plugin` 原子热同步 |
 | `style_manager.test.ts` | manager/plugin 样式所有权、双栏规则和清理 |
 | `turner_manager.test.ts` | 子组件协调、离开阅读页停翻与完整销毁 |
 | `auto_flipper.test.ts` | 单栏恢复门禁、后台暂停、到底翻页和 timer 清理 |
@@ -88,15 +93,15 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 | `toast.test.ts` | `textContent` 安全渲染、替换和动画后移除 |
 | `manager_behavior.test.ts` | 滚动参数、翻页阈值、自动翻页推进、光标/主题清理 |
 | `weread_style_panel.test.ts` | 阅读宽度默认状态、设置持久化、响应式限制和重置 |
-| `test/tauri_contract.test.ts` | 更新端点、窗口状态、窗口标签和 Capability 最小权限 |
+| `test/tauri_contract.test.ts` | 更新端点、窗口状态 denylist、窗口级 UI 零页面控制、Capability 最小权限与插件架构零硬编码/热刷新契约 |
 | `test/release_contract.test.ts` / `test/release_signature.test.ts` / `test/clear_release_safety.test.ts` | 发布产物契约、签名流程与清理脚本安全 |
 
 ### 运行方式
 
 ```bash
-bun test
-bun test src/scripts/core/__tests__/event_bus.test.ts
-bun test src/scripts/core/__tests__/manager_behavior.test.ts
+bun test --isolate
+bun test --isolate src/scripts/core/__tests__/event_bus.test.ts
+bun test --isolate src/scripts/core/__tests__/manager_behavior.test.ts
 ```
 
 测试输出中有两类预期错误日志：EventBus 测试故意让回调抛错，以验证错误隔离和 once 清理；它们不代表测试失败，以最终 exit code 和 pass/fail 汇总为准。
@@ -160,7 +165,9 @@ Rust 核心测试与被测实现放在同一模块的 `#[cfg(test)]` 中，便�
 | `settings.rs` | 默认 schema、patch 保留、损坏重置、并发冲突、原子失败、版本溢出 |
 | `reading_progress.rs` | URL hash、独立文件、siteId 校验、10,000 条上限 |
 | `plugin_manager.rs` | ID/文件名/域名、路径穿越、ZIP symlink、文件数、替换回滚、卸载保留进度 |
-| `commands.rs` | DNS label、编辑器文件边界、运行时插件窗口限制、真实 Tauri IPC metadata 分发 |
+| `commands.rs` | DNS label、编辑器文件边界、运行时插件窗口限制、manifest 驱动的 `readerBoot` 快照与真实 Tauri IPC metadata 分发 |
+| `boot_snapshot.rs` | `__ATREADER_BOOT__` 标记脚本构建、`launchedAt` 稳定保留与内容哈希去重 |
+| `site_switch_mask.rs` | 切站过场缩放抵消公式与 100% 阈值省略 |
 | `lib.rs` | 启动站点、启动 URL、rememberSite/lastPage 和站点缩放归属 |
 | `menu.rs` | schema v2 菜单初值、缩放邻级与 mock App 菜单 |
 | `voice_turner.rs` | 翻页词 N-best 命中、同音词候选救援、冷却窗口、词归一化与设置读取 |
@@ -201,7 +208,7 @@ cargo test --manifest-path src-tauri/Cargo.toml \
 `bun run check:ipc` 自动检查：
 
 - `build.rs` AppManifest 与 `generate_handler![]` 完全一致。
-- 42 个命令都有生成 permission（数字以 `check:ipc` 输出为准）。
+- 56 个命令都有生成 permission（数字以 `check:ipc` 输出为准）。
 - Capability permission 没有缺失或残留命令。
 - `tauri.conf.json` 启用的 Capability 文件集合正确。
 - `main-runtime` 的命令集合精确匹配阅读运行时白名单。
@@ -267,7 +274,8 @@ bun run test:e2e
 
 - [ ] TypeScript 严格检查通过。
 - [ ] Bun 全量测试通过。
-- [ ] IPC/Capability 一致性通过。
+- [ ] IPC/Capability 一致性通过（`bun run check:ipc`）。
+- [ ] 外部插件静态契约、WebKit 守卫与 `.atrd`/index 一致性通过（`bun run check:plugins`）。
 - [ ] `inject.js` 由构建生成。
 - [ ] Rust test 通过。
 - [ ] 文档中的接口、测试数量和文件名已同步。

@@ -73,6 +73,17 @@ pub struct PluginSiteConfig {
     pub reader_pattern: String,
     #[serde(rename = "bootTheme", default)]
     pub boot_theme: Option<PluginBootThemeConfig>,
+    /// 整页导航（MPA）型分栏站点在 manifest 中声明此项为 true，壳层据此将其
+    /// reader.css / wide.css 纳入首绘引导快照，消除切章单栏闪双栏。
+    #[serde(rename = "readerBoot", default)]
+    pub reader_boot: bool,
+    /// 阅读页标题行 CSS 选择器：全书进度徽章优先挂到该元素右端。
+    #[serde(
+        rename = "progressHeaderSelector",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub progress_header_selector: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -821,6 +832,8 @@ mod tests {
                 shelf: None,
                 reader_pattern: "/reader/".to_string(),
                 boot_theme: None,
+                reader_boot: false,
+                progress_header_selector: None,
             }),
             capabilities: None,
             config_schema: None,

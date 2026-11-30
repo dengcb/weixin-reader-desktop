@@ -433,7 +433,7 @@
     <div class="empty" id="empty" hidden>
       <div class="mark" aria-hidden="true"></div>
       <h2>书架还是空的</h2>
-      把 TXT / EPUB / MOBI / PDF 拖进窗口即可上架
+      把 TXT / EPUB / MOBI / PDF 拖进窗口即可上架（支持多本）
       <br>
       <button type="button" class="pill" id="emptyImportBtn">导入本地图书</button>
       <p id="pluginHint" hidden>也可以从艾特阅读官网<button id="getPlugins" type="button" class="catalog-link">获取在线阅读插件</button></p>
@@ -867,6 +867,25 @@
       clearTimeout(flashHint.timer);
       flashHint.timer = setTimeout(() => { hint.style.opacity = '0'; }, 1800);
     };
+    // 批量导入/拖入多本图书：留在书架页时原地刷新并给出反馈；
+    // 从其它页面跳转进书架时消费 URL 上的 imported 参数后立刻清理，避免刷新重复提示。
+    window.__TAURI__?.event?.listen?.('local-books-updated', (event) => {
+      void load();
+      const imported = Number(event?.payload?.imported ?? 0);
+      if (Number.isFinite(imported) && imported > 0) {
+        flashHint(`已导入 ${Math.floor(imported)} 本图书`);
+      }
+    });
+    (() => {
+      const params = new URLSearchParams(location.search);
+      const imported = Number(params.get('imported'));
+      if (Number.isFinite(imported) && imported > 0) {
+        flashHint(`已导入 ${Math.floor(imported)} 本图书`);
+        params.delete('imported');
+        const query = params.toString();
+        history.replaceState({}, '', `${location.pathname}${query ? `?${query}` : ''}${location.hash}`);
+      }
+    })();
 
     // 书籍右键菜单：修改名称 / 修改封面 / 恢复默认（有自定义时才显示第三项）
     let ctxMenu = null;

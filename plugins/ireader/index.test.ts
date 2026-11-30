@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { PluginAPI, PluginManifest } from '../../src/scripts/core/plugin_types';
 import { buildPinCookieString, IreaderPlugin, nextSiteBack } from './index';
 
@@ -7,6 +9,7 @@ const createApi = (settings: Record<string, unknown> = {}) => {
     'reader.css': 'body.atreader-ireader-paged { overflow: hidden !important; }',
     'wide.css': 'body.atreader-ireader-paged { --atreader-page-ratio: 90%; }',
     'dark.css': 'body.atreader-ireader-dark { background-color: #1b1d1f !important; }',
+    'theme-night.css': '@media (prefers-color-scheme: dark) { html.atreader-ireader-shelf .bookshelf .book-name { color: #fff !important; } }',
     'toolbar.css': '.atreader-ireader-toolbar { position: fixed; }',
     'progress.css': '.atreader-ireader-page-indicator { position: fixed; }',
   };
@@ -93,6 +96,7 @@ describe('IreaderPlugin', () => {
     document.cookie = '_zypps=; Max-Age=0; path=/';
     sessionStorage.removeItem('atreader-ireader-trail');
     document.body?.classList.remove('atreader-ireader-dark');
+    document.documentElement?.classList.remove('atreader-ireader-shelf');
     document.body.replaceChildren();
   });
 
@@ -470,18 +474,44 @@ describe('IreaderPlugin', () => {
     plugin.onUnload();
   });
 
-  it('离开阅读页时移除样式与工具栏', () => {
+  it('离开阅读页时移除阅读样式与工具栏，切回书架页时挂载书架深色适配', () => {
     history.replaceState({}, '', '/reader/12382646');
     const plugin = new IreaderPlugin();
     const { api, injectedCss } = createApi({});
     plugin.onLoad(api);
     expect(document.querySelector('.atreader-ireader-toolbar')).not.toBeNull();
+    expect(document.documentElement.classList.contains('atreader-ireader-shelf')).toBe(false);
+    expect(injectedCss.has('theme-night')).toBe(false);
 
     history.replaceState({}, '', '/bookshelf');
     window.dispatchEvent(new Event('ipc:route-changed'));
     expect(document.querySelector('.atreader-ireader-toolbar')).toBeNull();
     expect(injectedCss.has('reader')).toBe(false);
     expect(injectedCss.has('dark')).toBe(false);
+    expect(document.documentElement.classList.contains('atreader-ireader-shelf')).toBe(true);
+    expect(injectedCss.has('theme-night')).toBe(true);
+
+    // 进入登录页时卸下书架深色类与样式，避免干扰二维码登录页
+    history.replaceState({}, '', '/login');
+    window.dispatchEvent(new Event('ipc:route-changed'));
+    expect(document.documentElement.classList.contains('atreader-ireader-shelf')).toBe(false);
+    expect(injectedCss.has('theme-night')).toBe(false);
+
     plugin.onUnload();
+    expect(document.documentElement.classList.contains('atreader-ireader-shelf')).toBe(false);
+  });
+
+  it('样式表契约：theme-night.css 跟随系统深色将书架文字置白且严格隔离于书架页', () => {
+    const css = readFileSync(join(import.meta.dir, 'styles', 'theme-night.css'), 'utf8');
+    expect(css).toContain('@foundation');
+    expect(css).toContain('color-scheme: light dark');
+    expect(css).toContain('@media (prefers-color-scheme: dark)');
+    expect(css).toContain('--text-black-2');
+    expect(css).toContain('.bookshelf .bookshelf-title');
+    expect(css).toContain('.bookshelf .book-item .book-name');
+    expect(css).toContain('.bookshelf .book-item .book-author');
+    expect(css).toContain('.bookshelf .bookshelf-action .zy-btn');
+    // 不得写顶层裸 html/body 规则，防止首绘引导污染阅读页或登录页
+    expect(css).not.toMatch(/^\s*(?:html|body)\s*\{/m);
   });
 });

@@ -17,13 +17,15 @@
  * 6. 进度追踪：记录/恢复上次阅读位置；页码指示器常显，不受开关控制。
  */
 
+import manifest from './manifest.json';
 import type {
   BookProgress,
   PluginAPI,
   PluginManifest,
   PluginStyles,
-  ReaderPlugin,
 } from '../../src/scripts/core/plugin_types';
+import { BaseWebPlugin } from '../shared/web_plugin_base';
+import { createTocController } from '../shared/toc_controller';
 import {
   ColumnPaginator,
   calculateSpreadMetrics,
@@ -60,37 +62,6 @@ const DOUBLE_COLUMN_ICON = `
       stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
   </svg>`;
 
-// 运行时代码中不内联 manifest 的 base64 图标，避免插件编辑器顶部出现超长数据行。
-const QIDIAN_RUNTIME_MANIFEST: PluginManifest = {
-  id: 'qidian',
-  name: '起点中文',
-  version: '1.0.0',
-  description: '起点中文网网站支持插件（官方）',
-  author: '艾特阅读团队',
-  homepage: 'https://github.com/dengcb/weixin-reader-desktop',
-  sourceType: 'web',
-  renderMode: 'webview',
-  site: {
-    domain: ['qidian.com'],
-    homeUrl: 'https://www.qidian.com/',
-    readerPattern: '/chapter/\\d+/\\d+',
-  },
-  capabilities: {
-    wideMode: true,
-    hideToolbar: true,
-    autoFlip: true,
-    chapterNav: true,
-    progressTracker: true,
-    doubleColumn: true,
-    hideNavbar: true,
-    hideCursor: true,
-    remoteControl: true,
-    // 非阅读页交还站点自身样式：全局反色滤镜在起点上会斑驳（行内背景图
-    // 一刀切重转，白色弹层维持原样），站点无整站深色模式时保持默认浅色。
-    nativeTheme: true,
-  },
-};
-
 interface QidianPageData {
   bookInfo?: {
     bookId?: number | string;
@@ -119,11 +90,20 @@ interface QidianChapterData {
   nextId: string;
 }
 
-export class QidianPlugin implements ReaderPlugin {
-  readonly manifest = QIDIAN_RUNTIME_MANIFEST;
+export class QidianPlugin extends BaseWebPlugin {
+  protected override readonly tocController = createTocController({
+    mode: 'click',
+    siteId: 'qidian',
+    textFallback: { scope: '#r-menu', label: '目录' },
+    panelSelector: '#chapter-list',
+    clickMode: 'synthetic',
+  });
 
-  private api: PluginAPI | null = null;
   private paginator: ColumnPaginator | null = null;
+
+  constructor() {
+    super(manifest as PluginManifest);
+  }
   private cleanupFunctions: Array<() => void> = [];
   private restoreGeneration = 0;
   private positionReady = false;
@@ -195,24 +175,8 @@ export class QidianPlugin implements ReaderPlugin {
     this.api = null;
   }
 
-  isReaderPage(): boolean {
+  override isReaderPage(): boolean {
     return CHAPTER_PATH_PATTERN.test(window.location.pathname);
-  }
-
-  isHomePage(): boolean {
-    const pathname = window.location.pathname;
-    return pathname === '/' || pathname === '';
-  }
-
-  matchesDomain(): boolean {
-    const hostname = window.location.hostname;
-    const domains = Array.isArray(this.manifest.site?.domain)
-      ? this.manifest.site.domain
-      : [this.manifest.site?.domain];
-    return domains.some(domain =>
-      typeof domain === 'string'
-      && (hostname === domain || hostname.endsWith(`.${domain}`))
-    );
   }
 
   nextPage(): void {
@@ -596,12 +560,6 @@ export class QidianPlugin implements ReaderPlugin {
   private removeLayoutToggle(): void {
     this.layoutToggleButton?.remove();
     this.layoutToggleButton = null;
-  }
-
-  private applyStyleFile(id: string, css: string, enabled: boolean): void {
-    if (!this.api) return;
-    if (enabled && css) this.api.style.inject(id, css);
-    else this.api.style.remove(id);
   }
 
   private restoreChapterPosition(chapterKey: string): void {

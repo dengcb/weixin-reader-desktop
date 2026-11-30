@@ -351,7 +351,7 @@ macOS 上小米遥控器的音量键、返回键、语音键不可用，是 macO
 ### 菜单键长按打开目录（2026-11-04 设计，2026-11-06 真机收口）
 
 - 交互：短按菜单键在松开时——目录开着则收起目录（长按开 → 单击关循环），否则显隐工具栏；按住 **500ms** 打开目录。
-- 注入层 `RemoteManager` 统一处理系统键盘/contextmenu 与自有 HID 的 `menu` press/release，避免双路径重复切换；`reader_toc.ts` 负责各站点入口。站点打开方式分三类（真机逐一验证，勿轻易合并）：
+- 注入层 `RemoteManager` 统一处理系统键盘/contextmenu 与自有 HID 的 `menu` press/release，避免双路径重复切换；各站点目录开合策略现已收敛到对应外部插件自身的 `openToc()`/`closeToc()`（通过 `plugins/shared/toc_controller.ts` 声明，2026-11-30 架构升级消除核心硬编码），`RemoteManager` 优先调用 `currentRuntime?.openToc?.()`/`closeToc?.()`，`reader_toc.ts` 仅保留零硬编码的通用文本兜底。各站打开方式仍分三类（真机逐一验证，勿轻易合并）：
   - **CSS 强制显示**（面板本就在 DOM、关闭态 display:none，注入样式放开即等效替官方脚本「显示目录」）：微信读书 `.readerCatalog`（React onClick 直调优先，未暴露 `__reactProps$` 时自动落回；另补 flex 列布局 + 滚动区 `overflow-y`/手动 scrollTop——站点在 document 捕获期 preventDefault 滚轮、面板 height 由站点 JS 惰性设置）+ 全文遮罩 + 按章节标题后缀匹配定位当前章（`isCatalogTitleMatch`）+ 选章点击自导航（`atreader:toc-chapter-pick` 事件 → chapterManager）；七猫 `.qm-fixed-right-extend`（抽屉靠 CSS :hover 展开，合成事件触发不了 :hover，连同工具栏容器一起放开并翻到工具栏左侧防溢出屏）。
   - **点击路径**：番茄工具栏条目、起点 `#r-menu` 内最深「目录」节点、得到 `button.reader-tool-button.right-button-group-first-button`、多看 `span.j-toc`、掌阅 `[data-role="catalog"]`（原生抽屉已展开则跳过）。入口被「隐藏工具栏」收起时临时撤隐藏样式（`wxrd-hide-toolbar` / `plugin-<id>-toolbar`）再点：起点/得到关闭态宽高由站点 JS 惰性设置（rect 0×0），CSS 强制无效，只能点击。
   - 本地阅读器在 `src/local-reader/index.ts` 单独监听 `remote-hid-button`：长按打开 `#chapterButton` 面板，短按收起；同时拦截遥控菜单键引发的 `contextmenu`（顶层 + 全部同源 iframe——焦点在正文 iframe 时事件派发不到顶层），避免弹 WebKit 默认菜单；目录/样式面板带 45% 黑遮罩（点遮罩/Esc/短按收起），面板近满高（上下 12px）。

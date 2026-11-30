@@ -52,6 +52,7 @@ export default class WeReadPlugin implements ReaderPlugin {
     const inset = pager ? pager.getBoundingClientRect().left - rect.left : 0;
     return Math.round(inset > 0 ? inset : rect.width * 0.045);
   }
+  /*! @capability chapterNav [功能能力：章节导航] 基于章节目录与 URL 段映射切换上一章/下一章。 */
   prevChapter() { return this.navigate(-1); }
   nextChapter() { return this.navigate(1); }
   private navigate(direction: number) {
@@ -119,14 +120,17 @@ export default class WeReadPlugin implements ReaderPlugin {
     return {};
   }
 
+  /*! @capability wideMode [功能能力：宽屏模式] 生成微信读书阅读区宽度覆盖样式，由 StyleManager 注入。 */
   getWideModeCSS(wide: boolean, wideWidthPercent?: number): string {
     return this.getAdapter().getWideModeCSS(wide, wideWidthPercent);
   }
 
+  /*! @capability hideToolbar [功能能力：隐藏工具栏] 生成隐藏右侧浮动阅读工具栏的样式，由 StyleManager 注入。 */
   getToolbarCSS(hide: boolean): string {
     return this.getAdapter().getToolbarCSS(hide);
   }
 
+  /*! @capability hideNavbar [功能能力：隐藏导航栏] 生成隐藏顶部导航栏的样式，由 StyleManager 注入。 */
   getNavbarCSS(hide: boolean): string {
     return this.getAdapter().getNavbarCSS?.(hide) ?? '';
   }
@@ -139,6 +143,7 @@ export default class WeReadPlugin implements ReaderPlugin {
     return this.getAdapter().getLightThemeCSS?.() ?? '';
   }
 
+  /*! @capability doubleColumn [功能能力：双栏模式] 检测微信读书双栏横屏模式以配合翻页与宽屏排版。 */
   isDoubleColumn(): boolean {
     return this.getAdapter().isDoubleColumn();
   }
@@ -151,6 +156,7 @@ export default class WeReadPlugin implements ReaderPlugin {
     return this.getAdapter().getChapterProgress?.() ?? 0;
   }
 
+  /*! @capability progressTracker [功能能力：进度追踪] 由适配器跟踪并上报章节与全书阅读进度。 */
   getBookProgress(): Promise<BookProgress | null> {
     return this.getAdapter().getBookProgress?.() ?? Promise.resolve(null);
   }
