@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, Runtime};
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+use tauri::Emitter;
 
 /// 语音触发冷却：对齐用户键盘/遥控翻页的自然节奏，
 /// 有意短于 issue #25 原案的 5 秒。如需调整改这一个常量。

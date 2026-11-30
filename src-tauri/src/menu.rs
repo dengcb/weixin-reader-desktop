@@ -1186,6 +1186,9 @@ pub fn handle_menu_action<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<()
                         // OS 层无顶边唤出行为，需应用自建命中区
                         let _ = win.emit("fullscreen-changed", !is_fullscreen);
                     }
+                    // Linux 的沉浸控件也依赖此事件在全屏时让位给退出按钮。
+                    #[cfg(target_os = "linux")]
+                    let _ = win.emit("fullscreen-changed", !is_fullscreen);
                     // macOS first responder 恢复由 watch_fullscreen_exit 负责
                     //（objc makeFirstResponder，此处立即聚焦会被全屏动画冲掉）
                 }

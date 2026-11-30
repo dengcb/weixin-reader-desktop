@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": [
+      "deb",
+      "appimage"
+    ],
+    "createUpdaterArtifacts": false,
+    "category": "Education",
+    "shortDescription": "艾特阅读桌面阅读器",
+    "longDescription": "支持微信读书等在线书城和本地电子书的桌面阅读器，提供快捷键、自动翻页与沉浸阅读。",
+    "linux": {
+      "deb": {
+        "section": "education",
+        "desktopTemplate": "linux/weixin-reader.desktop",
+        "files": {
+          "/usr/share/mime/packages/weixin-reader.xml": "linux/weixin-reader.xml"
+        }
+      }
+    }
+  },
+  "productName": "weixin-reader"
+}

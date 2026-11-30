@@ -451,6 +451,24 @@ pub fn simulate_menu_click<R: Runtime>(
     if window.label() != "main" {
         return Err("只有主窗口可以模拟应用菜单动作".to_string());
     }
+    // 沉浸控件只操作发起 IPC 的主阅读窗口，不接受目标窗口 label。
+    // 不向远程页面授予可操作其他窗口的 core:window 写权限。
+    let window_action = match action.as_str() {
+        "window_minimize" => Some(window.minimize()),
+        "window_toggle_maximize" => Some(window.is_maximized().and_then(|maximized| {
+            if maximized {
+                window.unmaximize()
+            } else {
+                window.maximize()
+            }
+        })),
+        "window_close" => Some(window.close()),
+        "window_drag" => Some(window.start_dragging()),
+        _ => None,
+    };
+    if let Some(result) = window_action {
+        return result.map_err(|error| error.to_string());
+    }
     if !crate::menu_model::is_simulated_action(&action) {
         return Err(format!("不允许模拟菜单动作：{action}"));
     }
@@ -841,6 +859,10 @@ pub fn restore_cursor_on_app<R: Runtime>(app: &AppHandle<R>) {
 
 #[tauri::command]
 pub fn get_app_name<R: Runtime>(app: AppHandle<R>) -> String {
+    // Debian 包名必须为 ASCII；Linux 安装包使用 weixin-reader，界面保留中文品牌。
+    if cfg!(target_os = "linux") {
+        return "艾特阅读".to_string();
+    }
     app.config()
         .product_name
         .clone()
@@ -1795,6 +1817,25 @@ mod tests {
         bare.site.as_mut().unwrap().reader_boot = true;
         bare.capabilities = Some(json!({ "hideCursor": true }));
         assert!(build_boot_snapshot_json(&[(bare, styles)], &settings).is_none());
+    }
+
+    #[test]
+    fn immersive_window_actions_reject_auxiliary_callers_and_unknown_actions() {
+        let app = tauri::test::mock_app();
+        let settings = tauri::WebviewWindowBuilder::new(&app, "settings", Default::default())
+            .build()
+            .unwrap();
+        for action in ["window_minimize", "window_toggle_maximize", "window_close", "window_drag"] {
+            let error = simulate_menu_click(app.handle().clone(), settings.clone(), action.into())
+                .unwrap_err();
+            assert!(error.contains("只有主窗口"));
+        }
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let error = simulate_menu_click(app.handle().clone(), main, "install_plugin".into())
+            .unwrap_err();
+        assert!(error.contains("不允许模拟菜单动作"));
     }
 
     #[test]

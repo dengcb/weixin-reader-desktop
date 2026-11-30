@@ -49,3 +49,7 @@ e2e/
 - 真机长期内存占用。
 
 它们只用于锁定既有交互结果。完整质量门禁见 [测试与验收指南](../docs/TESTING.md)。
+
+## Linux 原生应用测试
+
+`tests/test_linux_native.py` 独立于上述 Chromium 模拟测试，驱动编译后的 WebKitGTK/Tauri 应用。安装和运行方式见 [Linux 使用与验收指南](../docs/LINUX.md#原生-webkitgtk-冒烟测试)。

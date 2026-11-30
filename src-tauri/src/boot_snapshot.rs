@@ -68,11 +68,11 @@ pub fn build_boot_script_from_snapshot(snapshot: Option<&str>, launched_at: u64)
     )
 }
 
-/// Windows 主窗口构建时先于 `inject.js` 注入的轻量不可变桩脚本：
+/// Windows/Linux 主窗口构建时先于 `inject.js` 注入的轻量不可变桩脚本：
 /// 确保 `inject.js` 执行瞬间即可读到 `window.__ATREADER_BOOT__.launchedAt`，
-/// 完整插件快照则由可热替换的独立 `AddScriptToExecuteOnDocumentCreated` 脚本在同阶段补齐。
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub fn build_windows_launch_stub() -> String {
+/// 完整插件快照由各平台可热替换的独立用户脚本在同阶段补齐。
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+pub fn build_launch_stub() -> String {
     let launched_at = launched_at_ms();
     format!("window.__ATREADER_BOOT__=window.__ATREADER_BOOT__||{{launchedAt:{launched_at}}};\n")
 }
@@ -102,16 +102,16 @@ pub fn build_initial_boot_script<R: Runtime>(app: &AppHandle<R>) -> String {
     script
 }
 
-/// Windows 平台：主窗口构建完成后立即注册首份可热替换引导脚本。
-/// 非 Windows 平台在构建窗口时已通过 `.initialization_script(boot_script)` 注册。
-#[cfg(target_os = "windows")]
-pub fn install_windows_initial_boot_script<R: Runtime>(win: &WebviewWindow<R>, script: String) {
+/// Windows/Linux 平台：主窗口构建完成后立即注册首份可热替换引导脚本。
+/// macOS 平台在构建窗口时已通过 `.initialization_script(boot_script)` 注册。
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub fn install_initial_boot_script<R: Runtime>(win: &WebviewWindow<R>, script: String) {
     replace_main_boot_script(win, script);
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 #[allow(dead_code)]
-pub fn install_windows_initial_boot_script<R: Runtime>(_win: &WebviewWindow<R>, _script: String) {}
+pub fn install_initial_boot_script<R: Runtime>(_win: &WebviewWindow<R>, _script: String) {}
 
 /// 会话内实时刷新主窗口的首绘引导快照（设置变更与插件变更后调用）。
 ///
@@ -286,7 +286,43 @@ fn replace_main_boot_script<R: Runtime>(win: &WebviewWindow<R>, script: String) 
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+// WebKit 对象必须留在 GTK 主线程；只移除本模块持有的脚本，保留 Tauri IPC 和注入脚本。
+#[cfg(target_os = "linux")]
+thread_local! {
+    static LINUX_BOOT_SCRIPT: std::cell::RefCell<Option<webkit2gtk::UserScript>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_os = "linux")]
+fn replace_main_boot_script<R: Runtime>(win: &WebviewWindow<R>, script: String) {
+    use webkit2gtk::{
+        UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime,
+        WebViewExt,
+    };
+    if let Err(err) = win.with_webview(move |webview| {
+        let Some(manager) = webview.inner().user_content_manager() else {
+            return;
+        };
+        LINUX_BOOT_SCRIPT.with(|slot| {
+            let mut current = slot.borrow_mut();
+            if let Some(previous) = current.take() {
+                manager.remove_script(&previous);
+            }
+            let next = UserScript::new(
+                &script,
+                UserContentInjectedFrames::TopFrame,
+                UserScriptInjectionTime::Start,
+                &[],
+                &[],
+            );
+            manager.add_script(&next);
+            *current = Some(next);
+        });
+    }) {
+        log::warn!("[BootSnapshot] Linux 热刷新失败：{err}");
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn replace_main_boot_script<R: Runtime>(_win: &WebviewWindow<R>, _script: String) {}
 
 #[cfg(test)]
