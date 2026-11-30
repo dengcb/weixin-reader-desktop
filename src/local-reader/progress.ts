@@ -26,3 +26,37 @@ export const computeBookFraction = (
   if (total <= 0) return 0;
   return Math.min(1, Math.max(0, (before + clampedFraction * weightAt(safeIndex)) / total));
 };
+
+/**
+ * 章节内当前页 / 总页数计算。
+ *
+ * foliate-js 分页器（paginator.js）在章节首尾各保留 1 个回弹缓冲页：
+ * - `page === 0` 为左缓冲，`page === pages - 1` 为右缓冲；
+ * - 真实正文页数为 `pages - 2`，正文页码即 1 基的 `page`（`1 .. pages - 2`）。
+ * 滚动模式或无分页器字段时按 `detailSize` 与 `fraction` 估算。
+ */
+export const computeChapterPageProgress = (
+  spreadPage: number | undefined,
+  spreadPages: number | undefined,
+  detailSize: number | undefined,
+  fraction: number,
+): { currentPage: number; totalPages: number } => {
+  if (!detailSize || detailSize <= 0) {
+    return { currentPage: 1, totalPages: 1 };
+  }
+  if (
+    typeof spreadPage === 'number'
+    && Number.isFinite(spreadPage)
+    && typeof spreadPages === 'number'
+    && Number.isFinite(spreadPages)
+    && spreadPages > 2
+  ) {
+    const totalPages = Math.max(1, Math.trunc(spreadPages) - 2);
+    const currentPage = Math.max(1, Math.min(totalPages, Math.trunc(spreadPage)));
+    return { currentPage, totalPages };
+  }
+  const clampedFraction = Math.min(1, Math.max(0, Number.isFinite(fraction) ? fraction : 0));
+  const totalPages = Math.max(1, Math.round(1 / detailSize));
+  const currentPage = Math.max(1, Math.min(totalPages, Math.floor(clampedFraction / detailSize) + 1));
+  return { currentPage, totalPages };
+};

@@ -18,6 +18,7 @@
   "capabilities": {
     "hideToolbar": true,
     "autoFlip": true,
+    "chapterNav": true,
     "nativeTheme": true,
     "progressTracker": true
   },

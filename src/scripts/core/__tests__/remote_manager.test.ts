@@ -588,4 +588,17 @@ describe('RemoteManager HID button contract', () => {
     document.body.innerHTML = '';
     manager.destroy();
   });
+
+  it('同步切章立即弹出唯一一次大字 Toast，不写跨页重弹标记', () => {
+    sessionStorage.clear();
+    document.body.innerHTML = '';
+    const { manager } = createManager();
+    (manager as any).siteContext.currentRuntime.nextChapter = () => true;
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowDown', cancelable: true }));
+    expect(document.getElementById('wxrd-toast-container')?.textContent).toBe('下一章');
+    expect(sessionStorage.getItem('atreader-pending-chapter-toast')).toBeNull();
+    document.body.innerHTML = '';
+    manager.destroy();
+  });
 });

@@ -72,6 +72,12 @@ export class RemoteManager {
     log.info('[RemoteManager] 初始化完成');
   }
 
+  private showChapterToast(label: string): void {
+    showToast(label);
+    // 强制提交一次布局，确保大字 Toast 在整页跳转前立即进入绘制帧
+    void document.getElementById('wxrd-toast-container')?.offsetWidth;
+  }
+
   private navigateChapter(direction: number): boolean {
     const runtime = this.siteContext.currentRuntime;
     const navigate = direction < 0 ? runtime?.prevChapter : runtime?.nextChapter;
@@ -79,8 +85,14 @@ export class RemoteManager {
     const result = navigate.call(runtime);
     // 同步返回 false：章节表未就绪、已是首尾章。方向键交回网页（竖排滚动）。
     if (result === false) return false;
+    const label = direction < 0 ? '上一章' : '下一章';
+    if (result === true) {
+      // 同步返回 true 时立即弹 Toast（不走微任务延迟），切章后不再重复补弹
+      this.showChapterToast(label);
+      return true;
+    }
     Promise.resolve(result).then((changed) => {
-      if (changed) showToast(direction < 0 ? '上一章' : '下一章');
+      if (changed) this.showChapterToast(label);
     }).catch((error) => log.error('[RemoteManager] 本地章节切换失败', error));
     return true;
   }

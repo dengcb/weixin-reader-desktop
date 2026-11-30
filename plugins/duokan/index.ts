@@ -158,6 +158,144 @@ export class DuokanPlugin extends BaseWebPlugin {
   }
 
   /*!
+   * @capability chapterNav [功能能力：章节导航] 基于多看目录列表（.rd_dirct a.j-itm）
+   * 结合页脚当前页码定位当前章，静默初始化未展开目录后点击上一章/下一章条目跳转。
+   */
+  prevChapter(): boolean {
+    return this.navigateChapter(-1);
+  }
+
+  nextChapter(): boolean {
+    return this.navigateChapter(1);
+  }
+
+  private collectTocItems(): Array<{ el: HTMLElement; pageFrom: number }> {
+    const nodes = document.querySelectorAll<HTMLElement>(
+      '.u-side-layer.j-md-toc .rd_dirct a.j-itm:not(.disable)',
+    );
+    const items: Array<{ el: HTMLElement; pageFrom: number }> = [];
+    for (const el of Array.from(nodes)) {
+      const pageFrom = Number.parseInt(el.getAttribute('page_from') ?? '', 10);
+      if (Number.isFinite(pageFrom) && pageFrom > 0) {
+        items.push({ el, pageFrom });
+      }
+    }
+    return items;
+  }
+
+  private readCurrentPageNumber(): number | null {
+    const candidates = [
+      document.querySelector<HTMLElement>('.j-md-footer .left'),
+      document.querySelector<HTMLElement>('.j-md-footer'),
+    ];
+    for (const node of candidates) {
+      const text = node?.textContent?.trim() ?? '';
+      const match = text.match(/(\d+)\s*\/\s*\d+/);
+      if (!match) continue;
+      const page = Number.parseInt(match[1], 10);
+      if (Number.isFinite(page) && page > 0) return page;
+    }
+    return null;
+  }
+
+  private navigateChapter(direction: -1 | 1): boolean {
+    if (!this.isReaderPage() || this.manifest.capabilities.chapterNav !== true) {
+      return false;
+    }
+
+    let tempHideStyle: HTMLStyleElement | null = null;
+    let openedTemporarily = false;
+    let clickedItem = false;
+    const trigger = document.querySelector<HTMLElement>('span.j-toc, .j-md-ctrl .j-toc');
+
+    try {
+      let items = this.collectTocItems();
+      if (items.length === 0 && trigger) {
+        // 多看在首次打开目录前 .rd_dirct 为空；临时隐形拉起目录让站点同步渲染 .j-itm，
+        // 避免界面闪烁目录抽屉。
+        const panel = document.querySelector<HTMLElement>('.u-side-layer.j-md-toc');
+        const wasHidden = !panel || window.getComputedStyle(panel).display === 'none';
+        if (wasHidden) {
+          tempHideStyle = document.createElement('style');
+          tempHideStyle.setAttribute('data-atreader-duokan-silent-toc', '');
+          tempHideStyle.textContent =
+            'html body .u-side-layer.j-md-toc { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }';
+          (document.head ?? document.documentElement).appendChild(tempHideStyle);
+          openedTemporarily = true;
+        }
+        trigger.click();
+        items = this.collectTocItems();
+      }
+      if (items.length === 0) return false;
+
+      const currentPage = this.readCurrentPageNumber();
+      let currentPageFrom: number | null = null;
+
+      if (currentPage !== null) {
+        // 与多看原生 toc.__highlight 同算法：取 page_from <= currentPage 中最大者
+        let bestPageFrom = -1;
+        for (const item of items) {
+          if (item.pageFrom <= currentPage && item.pageFrom >= bestPageFrom) {
+            bestPageFrom = item.pageFrom;
+          }
+        }
+        if (bestPageFrom > 0) {
+          currentPageFrom = bestPageFrom;
+        } else if (direction > 0) {
+          // 位于封面/扉页（页码小于目录首章）：下一章直接跳到目录首章
+          this.lastFlipAt = Date.now();
+          items[0].el.click();
+          clickedItem = true;
+          return true;
+        } else {
+          return false;
+        }
+      }
+
+      if (currentPageFrom === null) {
+        const activeLink = document.querySelector<HTMLElement>(
+          '.u-side-layer.j-md-toc .rd_dirct li.active > a.j-itm',
+        );
+        const parsed = Number.parseInt(activeLink?.getAttribute('page_from') ?? '', 10);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          currentPageFrom = parsed;
+        }
+      }
+      if (currentPageFrom === null) return false;
+
+      let target: { el: HTMLElement; pageFrom: number } | null = null;
+      if (direction > 0) {
+        for (const item of items) {
+          if (item.pageFrom > currentPageFrom) {
+            target = item;
+            break;
+          }
+        }
+      } else {
+        for (let i = items.length - 1; i >= 0; i -= 1) {
+          if (items[i].pageFrom < currentPageFrom) {
+            target = items[i];
+            break;
+          }
+        }
+      }
+
+      if (!target) return false;
+      // 切章后站点可能把模式重置回 vertical_reader，置位 lastFlipAt 激活 8 秒双页守卫
+      this.lastFlipAt = Date.now();
+      target.el.click();
+      clickedItem = true;
+      return true;
+    } finally {
+      // 点击 .j-itm 时多看会自动调用 toc.hide()；仅在未点击（如首尾越界）时主动收起临时目录
+      if (openedTemporarily && !clickedItem) {
+        trigger?.click();
+      }
+      tempHideStyle?.remove();
+    }
+  }
+
+  /*!
    * @capability progressTracker [进度追踪] 由壳层按 manifest 声明记录并恢复多看阅读页位置（lastReaderUrl）。
    * 深链弹回守卫：阅读页加载时记录完整 URL；若 10 秒内落到多看的非阅读页，
    * 判定为站点弹回（非用户操作），自动导航回正文深链一次。只重试一次：

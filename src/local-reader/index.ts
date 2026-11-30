@@ -7,7 +7,7 @@ import { invoke, listen, logToFile, waitForTauri } from '../scripts/core/tauri';
 import type { Chapter, PluginAPI } from '../scripts/core/plugin_types';
 import { EPUB_DOCUMENT_TYPES, chapterBreakCss as buildChapterBreakCss, sanitizeEpubMarkup, wrapSvgSpineDocument } from './epub_security';
 import { resolveLocalKeyboardAction, shouldHandleLocalKeyboardAction } from './keyboard';
-import { computeBookFraction } from './progress';
+import { computeBookFraction, computeChapterPageProgress } from './progress';
 import { PositionHistory } from './position_history';
 import { RangedFile } from './ranged_file';
 import { PDF_CHAPTER_HEADING, splitTxtChapters, txtChapterToXHTML, type TxtChapter } from './txt';
@@ -794,24 +794,14 @@ class LocalReader implements LocalReaderController {
     this.overrideTocPosition = null;
     this.currentSection = Number.isFinite(detail.index) ? detail.index : this.currentSection;
     this.currentFraction = Math.min(1, Math.max(0, detail.fraction ?? 0));
-    if (detail.size && detail.size > 0) {
-      // 优先直接读分页器公开的 page/pages（0 基跨页序号）：relocate 的
-      // fraction=(page-1)/(pages-2) 与 0 基 page 错位，首两个跨页会同显“第 1 页”，
-      // 造成首次翻页进度不动。总跨页数 = pages-1（含首尾内边距各约半页）。
-      const spreadPage = this.renderer?.page;
-      const spreadPages = this.renderer?.pages;
-      if (typeof spreadPage === 'number' && Number.isFinite(spreadPage)
-        && typeof spreadPages === 'number' && spreadPages > 1) {
-        this.totalPages = spreadPages - 1;
-        this.currentPage = Math.min(this.totalPages, spreadPage + 1);
-      } else {
-        this.totalPages = Math.max(1, Math.round(1 / detail.size));
-        this.currentPage = Math.min(this.totalPages, Math.floor(this.currentFraction / detail.size) + 1);
-      }
-    } else {
-      this.currentPage = 1;
-      this.totalPages = 1;
-    }
+    const { currentPage, totalPages } = computeChapterPageProgress(
+      this.renderer?.page,
+      this.renderer?.pages,
+      detail.size,
+      this.currentFraction,
+    );
+    this.currentPage = currentPage;
+    this.totalPages = totalPages;
     this.currentCFI = this.makeCFI(detail.index, detail.range);
     this.currentRange = detail.range ?? null;
     this.currentCharacterOffset = this.metadata?.format === 'txt' || this.metadata?.format === 'pdf'

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { computeBookFraction } from './progress';
+import { computeBookFraction, computeChapterPageProgress } from './progress';
 
 describe('书级进度按篇幅加权', () => {
   it('等篇幅时与章节计数法一致', () => {
@@ -31,5 +31,28 @@ describe('书级进度按篇幅加权', () => {
 
   it('空书返回 0', () => {
     expect(computeBookFraction([], 0, 0.5)).toBe(0);
+  });
+});
+
+describe('章节内页码计数对齐 foliate 分页器首尾缓冲', () => {
+  it('单页章（pages=3，含首尾各 1 缓冲页）首屏显示 1 / 1 而非 2 / 2', () => {
+    expect(computeChapterPageProgress(1, 3, 1, 0)).toEqual({ currentPage: 1, totalPages: 1 });
+  });
+
+  it('多页章（pages=5，3 页正文）按 1/3、2/3、3/3 从第 1 页递增', () => {
+    expect(computeChapterPageProgress(1, 5, 1 / 3, 0)).toEqual({ currentPage: 1, totalPages: 3 });
+    expect(computeChapterPageProgress(2, 5, 1 / 3, 0.5)).toEqual({ currentPage: 2, totalPages: 3 });
+    expect(computeChapterPageProgress(3, 5, 1 / 3, 1)).toEqual({ currentPage: 3, totalPages: 3 });
+  });
+
+  it('经过首尾回弹缓冲页（page=0 或 page=pages-1）时钳制到有效正文范围', () => {
+    expect(computeChapterPageProgress(0, 5, 1 / 3, 0)).toEqual({ currentPage: 1, totalPages: 3 });
+    expect(computeChapterPageProgress(4, 5, 1 / 3, 1)).toEqual({ currentPage: 3, totalPages: 3 });
+  });
+
+  it('无分页器 page/pages 或非正 detailSize 时安全回退', () => {
+    expect(computeChapterPageProgress(undefined, undefined, 0.25, 0)).toEqual({ currentPage: 1, totalPages: 4 });
+    expect(computeChapterPageProgress(undefined, undefined, 0.25, 0.5)).toEqual({ currentPage: 3, totalPages: 4 });
+    expect(computeChapterPageProgress(1, 5, 0, 0)).toEqual({ currentPage: 1, totalPages: 1 });
   });
 });

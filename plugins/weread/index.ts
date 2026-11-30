@@ -61,7 +61,17 @@ export default class WeReadPlugin implements ReaderPlugin {
     const target = chapterManager.getChapters()[current + direction];
     const url = target && chapterManager.buildChapterUrl(target.chapterIdx);
     if (!url) return false;
-    window.location.href = url;
+    // 先让当前帧完成大字 Toast 绘制并上屏，再在下一帧立刻并发发起整页跳转，
+    // 避免 location.href 抢先打断旧页首帧渲染导致按键无即时反馈。
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => {
+        window.setTimeout(() => {
+          window.location.href = url;
+        }, 0);
+      });
+    } else {
+      window.location.href = url;
+    }
     return true;
   }
 
@@ -97,14 +107,33 @@ export default class WeReadPlugin implements ReaderPlugin {
   canOpenReadingStyle(): boolean { return true; }
   canNavigateChapter(): boolean { return chapterManager.isInitialized(); }
   private currentChapterPosition(): number {
+    const chapters = chapterManager.getChapters();
+    if (!chapters.length) return -1;
     const match = window.location.pathname.match(/\/web\/reader\/([^?#]+)/);
     const fullPath = match?.[1];
     const marker = fullPath?.indexOf('k') ?? -1;
-    if (!fullPath || marker <= 0) return -1;
-    const segment = fullPath.slice(marker);
-    return chapterManager.getChapters().findIndex(
-      chapter => chapterManager.getChapterUrlSegment(chapter.chapterIdx) === segment,
-    );
+    if (fullPath && marker > 0) {
+      const segment = fullPath.slice(marker);
+      const bySegment = chapters.findIndex(
+        chapter => chapterManager.getChapterUrlSegment(chapter.chapterIdx) === segment,
+      );
+      if (bySegment >= 0) return bySegment;
+    }
+    // 刚从书架进书时 URL 可能不含 k<chapterSeg>，回落用页顶章节标题匹配（同名章取最后一个）
+    const title = document
+      .querySelector('.renderTargetPageInfo_header_chapterTitle')
+      ?.textContent?.trim();
+    if (!title) return -1;
+    const normalized = title.replace(/\s+/g, '');
+    if (!normalized) return -1;
+    let matchedIndex = -1;
+    for (let i = 0; i < chapters.length; i += 1) {
+      const chapterTitle = (chapters[i].title ?? '').replace(/\s+/g, '');
+      if (chapterTitle && (chapterTitle.endsWith(normalized) || normalized.endsWith(chapterTitle))) {
+        matchedIndex = i;
+      }
+    }
+    return matchedIndex;
   }
   canNavigatePreviousChapter(): boolean { return this.currentChapterPosition() > 0; }
   canNavigateNextChapter(): boolean {

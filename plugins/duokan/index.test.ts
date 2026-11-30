@@ -108,7 +108,7 @@ describe('DuokanPlugin', () => {
     expect(plugin.manifest.capabilities.autoFlip).toBe(true);
     expect(plugin.manifest.capabilities.nativeTheme).toBe(true);
     expect(plugin.manifest.capabilities.doubleColumn).toBeFalsy();
-    expect(plugin.manifest.capabilities.chapterNav).toBeFalsy();
+    expect(plugin.manifest.capabilities.chapterNav).toBe(true);
     expect(plugin.manifest.capabilities.progressTracker).toBe(true);
     expect(plugin.getReaderMenuItems()).toEqual(['hide_toolbar', 'auto_flip']);
     const { api } = createApi();
@@ -414,5 +414,91 @@ describe('DuokanPlugin', () => {
     expect(settingsMap.get('zoom')).toBe(0.98);
     expect(storageMap.get('spread-auto-zoom')).toBe(0.98);
     plugin.onUnload();
+  });
+
+  it('上下切章：按页脚实时页码定位并跳转上一章/下一章，同页父子章去重且跳过 disable', () => {
+    history.replaceState({}, '', '/reader/www/app.html?id=ed873c9e');
+    const clicked: string[] = [];
+    document.body.innerHTML = `
+      <div class="rd_footer j-md-footer"><div class="left">14/120</div><div class="right">15/120</div></div>
+      <div class="u-side-layer j-md-toc" style="display:none">
+        <div class="rd_dirct">
+          <ul class="nav nav-list">
+            <li><a class="j-itm" page_from="5" page_to="20">第一卷</a>
+              <ul class="nav nav-list">
+                <li><a class="j-itm" page_from="5" page_to="11">第一章</a></li>
+                <li class="active"><a class="j-itm" page_from="12" page_to="20">第二章</a></li>
+              </ul>
+            </li>
+            <li><a class="j-itm disable" page_from="21" page_to="30">未购章</a></li>
+            <li><a class="j-itm" page_from="31" page_to="45">第四章</a></li>
+          </ul>
+        </div>
+      </div>
+    `;
+    document.querySelectorAll<HTMLElement>('.j-itm').forEach((el) => {
+      el.addEventListener('click', () => clicked.push(el.textContent?.trim() ?? ''));
+    });
+
+    const plugin = new DuokanPlugin();
+    // 当前第 14 页落在第二章（page_from=12）：下一章应跳过 disable 落到第四章，上一章落到第一章
+    expect(plugin.nextChapter()).toBe(true);
+    expect(plugin.prevChapter()).toBe(true);
+    expect(clicked).toEqual(['第四章', '第一章']);
+
+    // 在首章（第 5 页）时上一章越界返回 false；切到尾章（第 35 页）时下一章越界返回 false
+    document.querySelector('.j-md-footer .left')!.textContent = '5/120';
+    expect(plugin.prevChapter()).toBe(false);
+    document.querySelector('.j-md-footer .left')!.textContent = '35/120';
+    expect(plugin.nextChapter()).toBe(false);
+  });
+
+  it('上下切章：首次未打开目录时静默拉起渲染并跳转，首尾越界时收起临时目录', () => {
+    history.replaceState({}, '', '/reader/www/app.html?id=ed873c9e');
+    let tocVisible = false;
+    let tocToggleCount = 0;
+    const jumpedTo: number[] = [];
+
+    document.body.innerHTML = `
+      <div class="j-md-ctrl"><span class="j-toc"></span></div>
+      <div class="rd_footer j-md-footer"><div class="left">1/50</div></div>
+      <div class="u-side-layer j-md-toc" style="display:none"><div class="rd_dirct"></div></div>
+    `;
+    const panel = document.querySelector<HTMLElement>('.u-side-layer.j-md-toc')!;
+    const dirct = document.querySelector<HTMLElement>('.rd_dirct')!;
+    const tocBtn = document.querySelector<HTMLElement>('.j-toc')!;
+    tocBtn.addEventListener('click', () => {
+      tocToggleCount += 1;
+      tocVisible = !tocVisible;
+      panel.style.display = tocVisible ? 'block' : 'none';
+      if (tocVisible && dirct.children.length === 0) {
+        dirct.innerHTML = `
+          <ul class="nav nav-list">
+            <li class="active"><a class="j-itm" page_from="1" page_to="10">第一章</a></li>
+            <li><a class="j-itm" page_from="11" page_to="25">第二章</a></li>
+          </ul>
+        `;
+        dirct.querySelectorAll<HTMLElement>('.j-itm').forEach((el) => {
+          el.addEventListener('click', () => {
+            jumpedTo.push(Number(el.getAttribute('page_from')));
+            // 多看真实行为：点击目录项会自动隐藏抽屉
+            tocVisible = false;
+            panel.style.display = 'none';
+          });
+        });
+      }
+    });
+
+    const plugin = new DuokanPlugin();
+    // 首次在第一章按上一章：静默打开渲染后发现越界，应自动再关回目录且移除隐藏样式
+    expect(plugin.prevChapter()).toBe(false);
+    expect(tocToggleCount).toBe(2);
+    expect(tocVisible).toBe(false);
+    expect(document.querySelector('style[data-atreader-duokan-silent-toc]')).toBeNull();
+
+    // 按下一章：直接复用已渲染的 .j-itm 跳到第二章（page_from=11）
+    expect(plugin.nextChapter()).toBe(true);
+    expect(jumpedTo).toEqual([11]);
+    expect(tocVisible).toBe(false);
   });
 });
