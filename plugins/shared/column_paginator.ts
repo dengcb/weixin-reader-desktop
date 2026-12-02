@@ -475,8 +475,14 @@ export class ColumnPaginator {
     content.style.setProperty('--atreader-page-offset', '0px');
 
     const computedGap = Number.parseFloat(window.getComputedStyle(content).columnGap);
+    // 宽度取 getBoundingClientRect 的小数精确值，而非 clientWidth 的取整值：
+    // 视口宽是页比百分比算出的小数，clientWidth 取整会让每页位移差零点几像素，
+    // 多页累积后栏缘文字被裁（2026-11-29 起点双栏第 20 页左缘截断实证）。
+    // 无排版环境（happy-dom 几何恒 0）回退 clientWidth，保留可 mock 的测试路径。
+    const rectWidth = content.getBoundingClientRect().width;
+    const contentWidth = rectWidth > 0 ? rectWidth : content.clientWidth;
     const metrics = calculateSpreadMetrics(
-      content.clientWidth,
+      contentWidth,
       content.scrollWidth,
       computedGap,
     );

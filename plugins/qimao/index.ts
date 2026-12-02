@@ -144,9 +144,6 @@ export class QimaoPlugin extends BaseWebPlugin {
   private toolbarBootstrapTimer: ReturnType<typeof setInterval> | null = null;
   private bootGuardTimer: ReturnType<typeof setInterval> | null = null;
   private bootGuardTicks = 0;
-  private fontDiagTimer: ReturnType<typeof setInterval> | null = null;
-  private fontDiagTicks = 0;
-  private fontDiagBaselineLogged = false;
   private desiredDoubleColumn = true;
   private paginatorBindArmed = false;
   private paginatorBindScheduled = false;
@@ -207,9 +204,6 @@ export class QimaoPlugin extends BaseWebPlugin {
         log: message => logToFile(`[Qimao] ${message}`),
       });
       this.startBootGuard();
-      this.scheduleFontDiagnostics();
-      // 临时自校验标记：确认运行的是含字号取证的新插件（诊断收口后移除）
-      logToFile('[Qimao] font-guard v2 armed');
     }
     void this.restoreLayoutPreference(api);
   }
@@ -228,7 +222,6 @@ export class QimaoPlugin extends BaseWebPlugin {
     this.paginatorBindScheduled = false;
     this.paginatorBindArmed = false;
     this.stopBootGuard();
-    this.stopFontDiagnostics();
     this.stopToolbarEnhancement();
     this.closeToc();
     this.paginator?.destroy();
@@ -729,89 +722,6 @@ export class QimaoPlugin extends BaseWebPlugin {
       this.bootGuardTimer = null;
     }
     this.bootGuardTicks = 0;
-  }
-
-  /*!
-   * 字号取证（失败触发，健康加载零输出）：慢加载字号偏小复发，需区分官方
-   * 还是插件——偏小那一刻字号类在不在（缺类＝守卫漏补/站点晚写）、类在但
-   * 渲染仍小（站点 font-N CSS 未生效/内联覆盖＝官方）。0.5s×40 轮询覆盖整个
-   * 慢加载窗口（固定两点采样会错过晚到的偏小态），命中即落盘一次并收工。
-   */
-  private scheduleFontDiagnostics(): void {
-    if (this.fontDiagTimer !== null) return;
-    this.fontDiagTicks = 0;
-    this.fontDiagBaselineLogged = false;
-    this.fontDiagTimer = setInterval(() => {
-      this.fontDiagTicks++;
-      if (this.fontDiagTicks > 40 || !this.isReaderPage()) {
-        this.stopFontDiagnostics();
-        return;
-      }
-      // 取证只读不写，任何异常都不得让定时器空转或影响插件
-      try {
-        if (this.logFontDiagnostics()) this.stopFontDiagnostics();
-      } catch {
-        this.stopFontDiagnostics();
-      }
-    }, 500);
-  }
-
-  private stopFontDiagnostics(): void {
-    if (this.fontDiagTimer !== null) {
-      clearInterval(this.fontDiagTimer);
-      this.fontDiagTimer = null;
-    }
-    this.fontDiagTicks = 0;
-  }
-
-  /** @returns true = 已落盘异常取证（调用方据此收工） */
-  private logFontDiagnostics(): boolean {
-    if (!this.api || !this.isReaderPage()) return false;
-    const article = document.querySelector<HTMLElement>(QIMAO_CONTENT_SELECTOR);
-    const p = article?.querySelector<HTMLElement>('p')
-      ?? document.querySelector<HTMLElement>('.chapter-detail-wrap-content p');
-    if (!article || !p) return false; // 正文未渲染：归 nodes=0 诊断管
-    const computed = window.getComputedStyle(p).fontSize;
-    const computedPx = Number.parseFloat(computed);
-    let rawSize: unknown = null;
-    try {
-      rawSize = JSON.parse(localStorage.getItem(QIMAO_READER_SETTING_KEY) ?? 'null')?.fontSize;
-    } catch {
-      // 存储不可用
-    }
-    // 站点 fontSize 可能是字符串或数字，统一归一（只认字符串会漏判数字存储）
-    const storedSize = (typeof rawSize === 'string' || typeof rawSize === 'number')
-      ? String(rawSize) : null;
-    const expected = storedSize && /^\d+$/.test(storedSize) ? `font-${storedSize}` : null;
-    const fontClasses = Array.from(article.classList).filter(c => /^font-\d+$/.test(c));
-    const classMissing = expected !== null && !article.classList.contains(expected);
-    const tooSmall = computedPx > 0 && computedPx < 15
-      && (storedSize === null || Number(storedSize) >= 16);
-    // 基线快照（每页一次，无条件）：抓真实类/计算字号/存储原始值与类型供裁决
-    if (!this.fontDiagBaselineLogged) {
-      this.fontDiagBaselineLogged = true;
-      logToFile(
-        `[Qimao] font-baseline`
-        + ` rawStored=${JSON.stringify(rawSize)}(${typeof rawSize})`
-        + ` storedSize=${storedSize ?? '(none)'}`
-        + ` articleClass="${String(article.className).slice(0, 120)}"`
-        + ` fontClasses=[${fontClasses.join(',')}]`
-        + ` pComputed=${computed}`
-        + ` pInline="${p.getAttribute('style') ?? ''}"`
-        + ` articleInline="${article.getAttribute('style') ?? ''}"`
-        + ` sheets=${document.styleSheets.length}`,
-      );
-    }
-    if (!classMissing && !tooSmall) return false; // 健康态不打异常日志
-    logToFile(
-      `[Qimao] font-diagnose`
-      + ` stored=${storedSize ?? '(none)'}`
-      + ` articleClass="${String(article.className).slice(0, 120)}"`
-      + ` fontClasses=[${fontClasses.join(',')}]`
-      + ` pComputed=${computed}`
-      + ` classMissing=${classMissing} tooSmall=${tooSmall}`,
-    );
-    return true;
   }
 
   /*!

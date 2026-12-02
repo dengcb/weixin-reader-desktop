@@ -16,11 +16,11 @@
     "atrd": "/plugins/ireader.atrd"
   },
   "qidian": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "atrd": "/plugins/qidian.atrd"
   },
   "qimao": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "atrd": "/plugins/qimao.atrd"
   },
   "weread": {
