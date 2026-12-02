@@ -18,7 +18,7 @@ const packageJson = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8
 };
 const version = packageJson.version;
 const tag = process.env.RELEASE_TAG ?? `v${version}`;
-const commit = process.env.GITHUB_SHA ?? '';
+const commit = process.env.RELEASE_COMMIT || process.env.GITHUB_SHA || '';
 
 const platformLabel = process.env.STAGE_PLATFORM ?? 'linux-x86_64';
 const targetTriple = process.env.STAGE_TARGET ?? 'x86_64-unknown-linux-gnu';

@@ -385,13 +385,27 @@ function loadMetadata(): ReleaseMetadata {
   return JSON.parse(readFileSync(metadataPath, 'utf8')) as ReleaseMetadata;
 }
 
+function releaseWorkflowOnlyAdvance(base: string, head: string): boolean {
+  if (base === head) return false;
+  try {
+    execFileSync('git', ['merge-base', '--is-ancestor', base, head], { cwd: rootDir, stdio: 'ignore' });
+  } catch {
+    return false;
+  }
+  const files = commandOutput('git', ['diff', '--name-only', `${base}..${head}`])
+    .split('\n')
+    .map((file) => file.trim())
+    .filter(Boolean);
+  return files.length > 0 && files.every((file) => file.startsWith('.github/workflows/') || file.startsWith('docs/'));
+}
+
 function validateLocalMetadata(metadata: ReleaseMetadata): void {
   const version = packageVersion();
   const commit = commandOutput('git', ['rev-parse', 'HEAD']);
   if (metadata.version !== version || metadata.tag !== `v${version}`) {
     throw new Error('release:all 元数据与当前 package.json.version 不一致');
   }
-  if (metadata.commit !== commit) {
+  if (metadata.commit !== commit && !releaseWorkflowOnlyAdvance(metadata.commit, commit)) {
     throw new Error(`release:all 元数据 commit=${metadata.commit}，当前 commit=${commit}`);
   }
   const platforms = Object.keys(metadata.platforms).sort();
@@ -563,14 +577,17 @@ async function workflowRuns(): Promise<WorkflowRun[]> {
 }
 
 async function latestWindowsRun(metadata: ReleaseMetadata): Promise<WorkflowRun | undefined> {
+  const head = commandOutput('git', ['rev-parse', 'HEAD']);
   return (await workflowRuns())
-    .filter(
-      (run) =>
-        run.event === 'workflow_dispatch' &&
-        run.head_sha === metadata.commit &&
-        (!run.head_branch || run.head_branch === metadata.tag) &&
-        Date.parse(run.created_at) >= Date.parse(metadata.createdAt),
-    )
+    .filter((run) => {
+      if (run.event !== 'workflow_dispatch' || Date.parse(run.created_at) < Date.parse(metadata.createdAt)) {
+        return false;
+      }
+      const onReleaseCommit = run.head_sha === metadata.commit && (!run.head_branch || run.head_branch === metadata.tag);
+      if (onReleaseCommit) return true;
+      // 签名工作流修复落在发布提交之后时，从该提交触发的成功构建也算这次发布。
+      return run.conclusion === 'success' && run.head_sha === head && releaseWorkflowOnlyAdvance(metadata.commit, run.head_sha);
+    })
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
 }
 

@@ -17,7 +17,7 @@ const packageJson = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8
 };
 const version = packageJson.version;
 const tag = process.env.RELEASE_TAG ?? `v${version}`;
-const commit = process.env.GITHUB_SHA ?? '';
+const commit = process.env.RELEASE_COMMIT || process.env.GITHUB_SHA || '';
 
 // 支持 x86_64 和 aarch64 两个 target，通过 STAGE_TARGET 环境变量传入
 const target = process.env.STAGE_TARGET ?? 'x86_64-pc-windows-msvc';
