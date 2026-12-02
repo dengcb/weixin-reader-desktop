@@ -2,8 +2,6 @@ name: Linux
 
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -52,7 +50,7 @@ jobs:
         run: cargo install tauri-driver --version 2.2.0 --locked
       - name: Exercise the compiled WebKitGTK application
         run: dbus-run-session -- xvfb-run -a python3 e2e/tests/test_linux_native.py /usr/bin/weixin-reader --expect-weread
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: linux-x86_64
           if-no-files-found: error

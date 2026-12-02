@@ -51,7 +51,7 @@ bun run build
 dbus-run-session -- xvfb-run -a cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```
 
-`.github/workflows/linux.yml` 在 Ubuntu 24.04 执行原生测试并打包 `.deb` / AppImage，PR 不需要发布密钥。
+`.github/workflows/linux.yml` 在 Ubuntu 24.04 执行原生测试并打包 `.deb` / AppImage，PR 不需要发布密钥。完整 Linux 打包与原生测试只在 pull request 和手动触发时运行；push 到 main 的轻量质量检查由 `.github/workflows/ci.yml` 承担。
 
 ## 发布前人工验收
 

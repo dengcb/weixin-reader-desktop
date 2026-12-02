@@ -54,6 +54,17 @@ describe('CI and release contracts', () => {
 
   });
 
+  it('keeps Linux packaging PR-only with current artifact action runtimes', async () => {
+    const linux = await readText('.github/workflows/linux.yml');
+
+    expect(linux).toContain('pull_request:');
+    expect(linux).toContain('workflow_dispatch:');
+    expect(linux).not.toContain('push:');
+    expect(linux).toContain('actions/upload-artifact@v6');
+    expect(linux).not.toContain('actions/upload-artifact@v4');
+    expect(linux).toContain('bun run build:linux');
+  });
+
   it('builds one signed-updater NSIS into an existing draft without publishing', async () => {
     const [workflow, staging] = await Promise.all([
       readText('.github/workflows/release.yml'),

@@ -108,7 +108,10 @@ export const createWindowsTitleBar = (doc: Document): WindowsTitleBar | null => 
   const onDrag = (event: MouseEvent): void => {
     if (event.button !== 0 || !(event.target as HTMLElement).closest('[data-window-drag-region]')) return;
     event.preventDefault();
-    void invoke('simulate_menu_click', { action: 'window_drag' }).catch(() => undefined);
+    event.stopPropagation();
+    // 与 Tauri data-tauri-drag-region 交互对齐：单次按下拖动，双击最大化/还原。
+    const action = event.detail >= 2 ? 'window_toggle_maximize' : 'window_drag';
+    void invoke('simulate_menu_click', { action }).catch(() => undefined);
   };
   bar.addEventListener('mousedown', onDrag);
 

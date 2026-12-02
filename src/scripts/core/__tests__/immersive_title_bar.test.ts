@@ -81,10 +81,22 @@ describe('createWindowsTitleBar', () => {
     const bar = createWindowsTitleBar(document)!;
     const node = document.getElementById(TITLE_BAR_ID)!;
     const drag = node.querySelector('[data-window-drag-region]')!;
-    drag.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
-    drag.dispatchEvent(new MouseEvent('mousedown', { button: 2, bubbles: true }));
-    node.querySelector('button')!.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+    drag.dispatchEvent(new MouseEvent('mousedown', { button: 0, detail: 1, bubbles: true }));
+    drag.dispatchEvent(new MouseEvent('mousedown', { button: 2, detail: 1, bubbles: true }));
+    node.querySelector('button')!.dispatchEvent(new MouseEvent('mousedown', { button: 0, detail: 1, bubbles: true }));
     expect(windowCalls.filter((call) => call.cmd === 'simulate_menu_click' && (call.args as { action: string }).action === 'window_drag')).toHaveLength(1);
+    bar.destroy();
+  });
+
+  it('双击拖拽区最大化，不重复发起拖拽', () => {
+    const bar = createWindowsTitleBar(document)!;
+    const drag = document.querySelector(`#${TITLE_BAR_ID} [data-window-drag-region]`)!;
+    drag.dispatchEvent(new MouseEvent('mousedown', { button: 0, detail: 1, bubbles: true }));
+    drag.dispatchEvent(new MouseEvent('mousedown', { button: 0, detail: 2, bubbles: true }));
+    const actions = windowCalls
+      .filter((call) => call.cmd === 'simulate_menu_click')
+      .map((call) => (call.args as { action: string }).action);
+    expect(actions).toEqual(['window_drag', 'window_toggle_maximize']);
     bar.destroy();
   });
 
