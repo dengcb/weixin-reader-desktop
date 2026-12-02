@@ -81,6 +81,17 @@ describe('bookstore switcher overlay page', () => {
     expect(selectedName()).toBe('本地图书');
   });
 
+  it('follows the customized cycle key delivered by the shell', async () => {
+    const { listeners } = await setup();
+    listeners.get('bookstore-switcher:show')?.({ payload: { advance: true, token: 'KeyK' } });
+    await Promise.resolve();
+    await Promise.resolve();
+    keydown({ key: 'l', code: 'KeyL', metaKey: true });
+    expect(selectedName()).toBe('番茄小说');
+    keydown({ key: 'k', code: 'KeyK', metaKey: true });
+    expect(selectedName()).toBe('本地图书');
+  });
+
   it('commits the highlight when the modifier is released', async () => {
     const { calls, listeners } = await setup();
     listeners.get('bookstore-switcher:show')?.({ payload: { advance: true } });

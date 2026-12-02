@@ -97,6 +97,55 @@ describe('CI and release contracts', () => {
     expect(staging).toContain('sourceInstallerSignature');
   });
 
+  it('publishes Linux deb for x86_64 and ARM64 into the draft without updater artifacts', async () => {
+    const [workflow, staging, releaseScript] = await Promise.all([
+      readText('.github/workflows/release.yml'),
+      readText('scripts/stage-linux-release.ts'),
+      readText('src/scripts/release.ts'),
+    ]);
+
+    const linuxX64Job = workflow.slice(
+      workflow.indexOf('  linux-x86_64:'),
+      workflow.indexOf('  linux-aarch64:'),
+    );
+    const linuxArm64Job = workflow.slice(workflow.indexOf('  linux-aarch64:'));
+    for (const job of [linuxX64Job, linuxArm64Job]) {
+      expect(job).toContain('needs: validate-release');
+      expect(job).toContain('bun run build:linux');
+      expect(job).toContain('bun scripts/stage-linux-release.ts');
+      expect(job).toContain('gh release upload');
+      expect(job).toContain('release/linux/*');
+      expect(job).not.toContain('AppImage');
+      expect(job).not.toContain('APPIMAGE_EXTRACT_AND_RUN');
+      // Linux 无发布者签名与 updater 签名，也不挂 secrets environment。
+      expect(job).not.toContain('TAURI_SIGNING_PRIVATE_KEY');
+      expect(job).not.toContain('signpath');
+      expect(job).not.toContain('environment:');
+    }
+    expect(linuxX64Job).toContain('ubuntu-24.04');
+    expect(linuxX64Job).toContain('STAGE_PLATFORM: linux-x86_64');
+    expect(linuxArm64Job).toContain('ubuntu-24.04-arm');
+    expect(linuxArm64Job).toContain('STAGE_PLATFORM: linux-aarch64');
+    expect(linuxArm64Job).toContain('STAGE_TARGET: aarch64-unknown-linux-gnu');
+    expect(staging).toContain("endsWith('.deb')");
+    expect(staging).not.toContain('AppImage');
+    expect(staging).toContain('STAGE_PLATFORM');
+    expect(staging).toContain('STAGE_TARGET');
+    expect(staging).toContain('dpkg-deb');
+    expect(staging).toContain('autoUpdate: false');
+    expect(staging).toContain('120 * 1024 * 1024');
+    // Linux 不跑后台 updater 循环（清单无 Linux 平台）。
+    const updateRs = await readText('src-tauri/src/update.rs');
+    expect(updateRs).toContain('#[cfg(target_os = "linux")]');
+    expect(releaseScript).toContain("'linux-x86_64-release-info.json'");
+    expect(releaseScript).toContain("'linux-aarch64-release-info.json'");
+    expect(releaseScript).toContain('linuxX64.debAsset');
+    expect(releaseScript).toContain('linuxArm64.debAsset');
+    expect(releaseScript).not.toContain('appimageAsset');
+    // Linux 手动升级：更新清单仍只含 mac/win 四平台。
+    expect(releaseScript).toContain("'darwin-aarch64,darwin-x86_64,windows-aarch64,windows-x86_64'");
+  });
+
   it('uses the WebView2 download bootstrapper and defers latest.json to manual publish', async () => {
     const [config, releaseScript] = await Promise.all([
       readJson<{

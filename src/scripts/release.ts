@@ -130,6 +130,18 @@ interface WindowsReleaseInfo {
   installerSha256: string;
 }
 
+interface LinuxReleaseInfo {
+  version: string;
+  tag: string;
+  commit: string;
+  platform: 'linux-x86_64' | 'linux-aarch64';
+  autoUpdate: false;
+  debAsset: string;
+  checksumAsset: string;
+  debSize: number;
+  debSha256: string;
+}
+
 class GitHubApiError extends Error {
   constructor(
     readonly status: number,
@@ -482,6 +494,11 @@ function releaseBody(version: string, x64Authenticode = 'NotSigned', arm64Authen
       '> Windows 资产附带 SHA-256；Tauri updater 签名只用于更新完整性验证，不是 Windows 发布者签名。',
     );
   }
+  lines.push(
+    '',
+    '> Linux 提供 x86_64 与 ARM64 的 `.deb`（Debian/Ubuntu 系），SHA-256 见同名 SHA256SUMS 文件。',
+    '> Linux 不接自动更新（更新清单不含 Linux 平台），请下载新安装包手动升级，用户数据保留。',
+  );
   return lines.join('\n');
 }
 
@@ -575,7 +592,7 @@ async function runUpload(): Promise<void> {
     method: 'POST',
     body: JSON.stringify({ ref: metadata.tag, inputs: { tag: metadata.tag } }),
   });
-  logSuccess(`已触发 Windows workflow：${ui.cyan(metadata.tag)}`);
+  logSuccess(`已触发 Windows + Linux workflow：${ui.cyan(metadata.tag)}`);
 
   for (let attempt = 0; attempt < 12; attempt += 1) {
     await Bun.sleep(1_500);
@@ -628,8 +645,8 @@ async function runStatus(): Promise<void> {
   const run = await latestWindowsRun(metadata);
   console.log(
     run
-      ? `Windows workflow: ${run.status}${run.conclusion ? ` / ${run.conclusion}` : ''}\n${run.html_url}`
-      : 'Windows workflow: 未找到',
+      ? `Release workflow (Windows + Linux): ${run.status}${run.conclusion ? ` / ${run.conclusion}` : ''}\n${run.html_url}`
+      : 'Release workflow (Windows + Linux): 未找到',
   );
 
   let windowsInfo: WindowsReleaseInfo | undefined;
@@ -640,9 +657,17 @@ async function runStatus(): Promise<void> {
   if (release.assets.some((asset) => asset.name === 'windows-aarch64-release-info.json')) {
     windowsArm64Info = await readJsonAsset<WindowsReleaseInfo>(release, 'windows-aarch64-release-info.json');
   }
+  const linuxInfos = new Map<string, LinuxReleaseInfo>();
+  for (const infoName of ['linux-x86_64-release-info.json', 'linux-aarch64-release-info.json']) {
+    if (release.assets.some((asset) => asset.name === infoName)) {
+      const info = await readJsonAsset<LinuxReleaseInfo>(release, infoName);
+      linuxInfos.set(info.platform, info);
+    }
+  }
   const hashes = metadataHashes(metadata);
   if (windowsInfo) hashes.set(windowsInfo.installerAsset, windowsInfo.installerSha256);
   if (windowsArm64Info) hashes.set(windowsArm64Info.installerAsset, windowsArm64Info.installerSha256);
+  for (const info of linuxInfos.values()) hashes.set(info.debAsset, info.debSha256);
   console.table(
     release.assets.map((asset) => ({
       asset: asset.name,
@@ -654,6 +679,11 @@ async function runStatus(): Promise<void> {
   const arm64Auth = windowsArm64Info?.authenticodeStatus ?? '尚无';
   const fmt = (s: string) => (s === 'Valid' ? ui.green(s) : ui.yellow(s));
   console.log(`${ui.cyan('🔏')} Windows Authenticode: x64=${fmt(x64Auth)}  ·  ARM64=${fmt(arm64Auth)}`);
+  const linuxDebState = (platform: 'linux-x86_64' | 'linux-aarch64') =>
+    linuxInfos.has(platform) ? ui.green('deb') : ui.yellow('尚无');
+  console.log(
+    `${ui.cyan('🐧')} Linux deb: x64=${linuxDebState('linux-x86_64')}  ·  ARM64=${linuxDebState('linux-aarch64')}（无自动更新，手动升级）`,
+  );
   console.log(`${ui.cyan('📦')} Release 状态: ${release.draft ? ui.yellow('draft') : ui.green('published')}`);
 }
 
@@ -695,7 +725,7 @@ async function runPublish(): Promise<void> {
   token();
   const run = await latestWindowsRun(metadata);
   if (!run || run.status !== 'completed' || run.conclusion !== 'success') {
-    throw new Error(`Windows workflow 尚未成功：${run ? `${run.status}/${run.conclusion}` : '未找到'}`);
+    throw new Error(`Release workflow（Windows + Linux）尚未成功：${run ? `${run.status}/${run.conclusion}` : '未找到'}`);
   }
   let release = await findRelease(metadata.tag);
   if (!release) throw new Error(`未找到 ${metadata.tag} release`);
@@ -737,6 +767,27 @@ async function runPublish(): Promise<void> {
     windowsArm64.checksumAsset,
   ]) {
     requireAsset(release, name);
+  }
+
+  // Linux：x86_64 与 ARM64 各校验元数据与资产齐备；不进 latest.json（手动升级）。
+  const linuxX64 = await readJsonAsset<LinuxReleaseInfo>(release, 'linux-x86_64-release-info.json');
+  const linuxArm64 = await readJsonAsset<LinuxReleaseInfo>(release, 'linux-aarch64-release-info.json');
+  for (const [expectedPlatform, linux] of [
+    ['linux-x86_64', linuxX64],
+    ['linux-aarch64', linuxArm64],
+  ] as const) {
+    if (
+      linux.version !== metadata.version ||
+      linux.tag !== metadata.tag ||
+      linux.commit !== metadata.commit ||
+      linux.platform !== expectedPlatform ||
+      linux.autoUpdate !== false
+    ) {
+      throw new Error(`Linux ${expectedPlatform} 发布元数据与 release:all 元数据不一致`);
+    }
+    for (const name of [linux.debAsset, linux.checksumAsset]) {
+      requireAsset(release, name);
+    }
   }
 
   const arm = metadata.platforms['darwin-aarch64'];
@@ -811,6 +862,12 @@ async function runPublish(): Promise<void> {
     windowsArm64.signatureAsset,
     windowsArm64.checksumAsset,
     'windows-aarch64-release-info.json',
+    linuxX64.debAsset,
+    linuxX64.checksumAsset,
+    'linux-x86_64-release-info.json',
+    linuxArm64.debAsset,
+    linuxArm64.checksumAsset,
+    'linux-aarch64-release-info.json',
     'latest.json',
   ]) {
     requireAsset(release, name);
@@ -833,7 +890,7 @@ async function main(): Promise<void> {
     command === undefined
       ? '构建 macOS ARM + Intel'
       : command === 'upload'
-        ? '上传 macOS 并触发 Windows 构建'
+        ? '上传 macOS 并触发 Windows + Linux 构建'
         : command === 'status'
           ? '查看发布状态'
           : command === 'publish'

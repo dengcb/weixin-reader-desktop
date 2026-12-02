@@ -26,6 +26,13 @@ static TV_PRESSED: AtomicBool = AtomicBool::new(false);
 static TV_HOLD_FIRED: AtomicBool = AtomicBool::new(false);
 static TV_GENERATION: AtomicU64 = AtomicU64::new(0);
 
+/// 浮层「按住修饰键连按前进」的键位跟随自定义：由壳层随事件下发，浮层零权限扩张。
+fn switcher_token<R: Runtime>(app: &AppHandle<R>) -> String {
+    let document =
+        crate::settings::read_settings(app).unwrap_or_else(|_| crate::settings::default_settings());
+    crate::shortcut_catalog::effective_token(&document, "show_bookstore_switcher")
+}
+
 /// 浮层页面是否已完成加载并注册好事件监听。
 static PAGE_READY: AtomicBool = AtomicBool::new(false);
 /// 待投递的 show 意图：首帧早于页面监听时在此暂存，页面就绪后补发。
@@ -36,7 +43,11 @@ static PENDING_SHOW: Mutex<Option<bool>> = Mutex::new(None);
 pub fn toggle<R: Runtime>(app: &AppHandle<R>) {
     if let Some(win) = app.get_webview_window(LABEL) {
         if win.is_visible().unwrap_or(false) {
-            let _ = app.emit_to(LABEL, ADVANCE_EVENT, ());
+            let _ = app.emit_to(
+                LABEL,
+                ADVANCE_EVENT,
+                serde_json::json!({ "token": switcher_token(app) }),
+            );
             let _ = win.set_focus();
             focus_switcher(&win);
             return;
@@ -66,9 +77,12 @@ fn ensure_window<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::WebviewWindow<
                 PAGE_READY.store(true, Ordering::SeqCst);
                 let pending = PENDING_SHOW.lock().ok().and_then(|mut slot| slot.take());
                 if let Some(advance) = pending {
-                    let _ = window
-                        .app_handle()
-                        .emit_to(LABEL, SHOW_EVENT, serde_json::json!({ "advance": advance }));
+                    let handle = window.app_handle();
+                    let _ = handle.emit_to(
+                        LABEL,
+                        SHOW_EVENT,
+                        serde_json::json!({ "advance": advance, "token": switcher_token(handle) }),
+                    );
                 }
             } else {
                 PAGE_READY.store(false, Ordering::SeqCst);
@@ -99,7 +113,11 @@ fn show<R: Runtime>(app: &AppHandle<R>, advance: bool) {
     }
     // 页面可能尚未就绪（首次创建时）——先暂存意图，等页面加载完成再投递。
     if PAGE_READY.load(Ordering::SeqCst) {
-        let _ = app.emit_to(LABEL, SHOW_EVENT, serde_json::json!({ "advance": advance }));
+        let _ = app.emit_to(
+            LABEL,
+            SHOW_EVENT,
+            serde_json::json!({ "advance": advance, "token": switcher_token(app) }),
+        );
     } else if let Ok(mut slot) = PENDING_SHOW.lock() {
         *slot = Some(advance);
     }
@@ -169,7 +187,11 @@ pub fn handle_tv_phase<R: Runtime>(app: &AppHandle<R>, phase: &str) -> bool {
                     }
                     // 页面尚未注册监听时投递会丢格；首帧意图已由 PENDING_SHOW 兜住。
                     if PAGE_READY.load(Ordering::SeqCst) {
-                        let _ = app.emit_to(LABEL, ADVANCE_EVENT, ());
+                        let _ = app.emit_to(
+                            LABEL,
+                            ADVANCE_EVENT,
+                            serde_json::json!({ "token": switcher_token(&app) }),
+                        );
                     }
                 }
             });

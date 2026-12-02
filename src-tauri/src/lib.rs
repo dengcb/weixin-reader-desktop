@@ -30,6 +30,8 @@ mod remote_voice;
 #[cfg(target_os = "windows")]
 mod remote_voice_windows;
 mod settings;
+mod shortcut_catalog;
+mod shortcut_runtime;
 mod sites;
 mod site_switch_mask;
 mod tracker_blocker;
@@ -1003,41 +1005,9 @@ pub fn run() {
             // 补开先于主窗口 setup 到达的关联图书（macOS Opened 冷启动竞态）
             local_books::drain_pending_open_book(app.handle());
 
-            // 摸鱼键全局热键：Cmd/Ctrl + `
-            // 必须用全局热键，因为窗口 hide() 后不接收键盘事件，窗口内 keydown 监听失效。
-            // 被其他程序占用时不得阻断启动（issue #24：Windows 上 Ctrl+` 被占用 →
-            // AlreadyRegistered → setup panic → 启动闪退）：降级为停用后台热键并记
-            // 日志；应用内菜单「快速隐藏 ⌘`」仍可用。
+            // 摸鱼键全局热键（键位可自定义）：初始化与改键重注册统一在 shortcut_runtime。
             #[cfg(desktop)]
-            {
-                use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
-                // macOS = Cmd+`，Windows/Linux = Ctrl+`
-                #[cfg(target_os = "macos")]
-                let mod_key = Modifiers::SUPER;
-                #[cfg(not(target_os = "macos"))]
-                let mod_key = Modifiers::CONTROL;
-                let stealth_key = Shortcut::new(Some(mod_key), Code::Backquote);
-                let stealth_handle = app.handle().clone();
-                let stealth_plugin = tauri_plugin_global_shortcut::Builder::new()
-                    .with_handler(move |_app, shortcut, event| {
-                        if shortcut == &stealth_key && event.state() == ShortcutState::Pressed {
-                            commands::toggle_stealth(stealth_handle.clone());
-                        }
-                    })
-                    .build();
-                if let Err(plugin_error) = app.handle().plugin(stealth_plugin) {
-                    log::warn!(
-                        "[Init] 全局快捷键插件初始化失败，摸鱼键已停用（应用内菜单「快速隐藏 ⌘`」仍可用）：{plugin_error}"
-                    );
-                } else {
-                    match app.global_shortcut().register(stealth_key) {
-                        Ok(()) => {}
-                        Err(register_error) => log::warn!(
-                            "[Init] 摸鱼键热键已被其他程序占用，后台唤出已停用（应用内菜单「快速隐藏 ⌘`」仍可用）：{register_error}"
-                        ),
-                    }
-                }
-            }
+            crate::shortcut_runtime::init(app.handle());
 
             Ok(())
         })
@@ -1078,6 +1048,7 @@ pub fn run() {
             commands::open_plugin_catalog,
             commands::apply_site_zoom,
             commands::get_immersive_title_bar,
+            commands::get_shortcut_catalog,
             commands::set_cursor_hidden,
             font_cache::ensure_font_cache,
             commands::get_app_name,

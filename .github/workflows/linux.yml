@@ -26,7 +26,7 @@ jobs:
       - name: Install native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl file libxdo-dev libssl-dev librsvg2-dev patchelf xdg-utils libayatana-appindicator3-dev xvfb xauth dbus-x11 webkit2gtk-driver fonts-noto-cjk
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl file libxdo-dev libssl-dev librsvg2-dev xdg-utils libayatana-appindicator3-dev xvfb xauth dbus-x11 webkit2gtk-driver fonts-noto-cjk
       - uses: actions/cache@v5
         with:
           path: |
@@ -40,9 +40,7 @@ jobs:
           bun run build
       - name: Test native code
         run: dbus-run-session -- xvfb-run -a cargo test --manifest-path src-tauri/Cargo.toml --locked
-      - name: Build Debian package and AppImage
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: '1'
+      - name: Build Debian package
         run: bun run build:linux
       - name: Verify Debian package installation
         run: sudo dpkg --install src-tauri/target/release/bundle/deb/*.deb
@@ -56,4 +54,3 @@ jobs:
           if-no-files-found: error
           path: |
             src-tauri/target/release/bundle/deb/*.deb
-            src-tauri/target/release/bundle/appimage/*.AppImage

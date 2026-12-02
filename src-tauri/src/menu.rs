@@ -1259,7 +1259,8 @@ pub fn handle_menu_action<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<()
 fn build_app_menu<R: Runtime>(
     handle: &tauri::AppHandle<R>,
 ) -> tauri::Result<(Menu<R>, MenuItem<R>)> {
-    let initial = get_initial_settings(handle);
+    let document = settings::read_settings(handle).unwrap_or_else(|_| settings::default_settings());
+    let initial = initial_settings_from_document(&document);
     // 仅 macOS 应用菜单使用；Windows 下避免 unused 警告。
     #[cfg(target_os = "macos")]
     let app_name = "艾特阅读";
@@ -1351,7 +1352,7 @@ fn build_app_menu<R: Runtime>(
         "自动翻页",
         true,
         initial.auto_flip_active,
-        Some("CmdOrCtrl+I"),
+        Some(crate::shortcut_catalog::accelerator_for(&document, "auto_flip")),
     )?;
     let reader_style = MenuItem::with_id(handle, "reader_style", "阅读样式…", true, None::<&str>)?;
     let reading_sep = PredefinedMenuItem::separator(handle)?;
@@ -1388,7 +1389,7 @@ fn build_app_menu<R: Runtime>(
         "show_bookstore_switcher",
         "切换书城…",
         true,
-        Some("CmdOrCtrl+L"),
+        Some(crate::shortcut_catalog::accelerator_for(&document, "show_bookstore_switcher")),
     )?;
     let go_items: Vec<&dyn tauri::menu::IsMenuItem<R>> = match sources.as_ref() {
         Some(sources) => vec![
@@ -1429,7 +1430,7 @@ fn build_app_menu<R: Runtime>(
         "宽屏阅读",
         true,
         initial.reader_wide,
-        Some("CmdOrCtrl+9"),
+        Some(crate::shortcut_catalog::accelerator_for(&document, "reader_wide")),
     )?;
     let hide_toolbar = CheckMenuItem::with_id(
         handle,
@@ -1437,7 +1438,7 @@ fn build_app_menu<R: Runtime>(
         "隐藏阅读工具栏",
         true,
         initial.hide_toolbar,
-        Some("CmdOrCtrl+O"),
+        Some(crate::shortcut_catalog::accelerator_for(&document, "hide_toolbar")),
     )?;
     let hide_navbar = CheckMenuItem::with_id(
         handle,
@@ -1445,7 +1446,7 @@ fn build_app_menu<R: Runtime>(
         "隐藏阅读导航栏",
         true,
         initial.hide_navbar,
-        Some("CmdOrCtrl+P"),
+        Some(crate::shortcut_catalog::accelerator_for(&document, "hide_navbar")),
     )?;
     #[cfg(target_os = "macos")]
     let fullscreen = PredefinedMenuItem::fullscreen(handle, Some("切换全屏"))?;
@@ -1514,7 +1515,13 @@ fn build_app_menu<R: Runtime>(
         monitor_menu.append(item)?;
     }
     let window_sep = PredefinedMenuItem::separator(handle)?;
-    let stealth = MenuItem::with_id(handle, "stealth", "快速隐藏", true, Some("CmdOrCtrl+`"))?;
+    let stealth = MenuItem::with_id(
+        handle,
+        "stealth",
+        "快速隐藏",
+        true,
+        Some(crate::shortcut_catalog::accelerator_for(&document, "stealth")),
+    )?;
     let window_menu = Submenu::with_id_and_items(
         handle,
         menu_id::WINDOW,
@@ -1533,7 +1540,7 @@ fn build_app_menu<R: Runtime>(
             true,
             &[
                 &MenuItem::with_id(handle, "shortcuts", "快捷键参考…", true, None::<&str>)?,
-                &MenuItem::with_id(handle, "show_memory", "内存占用", true, Some("CmdOrCtrl+8"))?,
+                &MenuItem::with_id(handle, "show_memory", "内存占用", true, Some(crate::shortcut_catalog::accelerator_for(&document, "show_memory")))?,
                 &MenuItem::with_id(handle, "help", "使用帮助", true, None::<&str>)?,
                 &MenuItem::with_id(handle, "feedback", "反馈问题", true, None::<&str>)?,
                 &help_sep,
@@ -1551,7 +1558,7 @@ fn build_app_menu<R: Runtime>(
             true,
             &[
                 &MenuItem::with_id(handle, "shortcuts", "快捷键参考…", true, None::<&str>)?,
-                &MenuItem::with_id(handle, "show_memory", "内存占用", true, Some("CmdOrCtrl+8"))?,
+                &MenuItem::with_id(handle, "show_memory", "内存占用", true, Some(crate::shortcut_catalog::accelerator_for(&document, "show_memory")))?,
                 &MenuItem::with_id(handle, "help", "使用帮助", true, None::<&str>)?,
                 &MenuItem::with_id(handle, "feedback", "反馈问题", true, None::<&str>)?,
             ],
@@ -1838,11 +1845,6 @@ fn initial_settings_from_document(document: &serde_json::Value) -> InitialSettin
 }
 
 // Load initial settings from the settings file (same path as settings.rs)
-fn get_initial_settings<R: Runtime>(handle: &tauri::AppHandle<R>) -> InitialSettings {
-    let document = settings::read_settings(handle).unwrap_or_else(|_| settings::default_settings());
-    initial_settings_from_document(&document)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

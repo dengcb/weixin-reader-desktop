@@ -7,12 +7,13 @@
 **官方支持：微信读书 · 番茄小说 · 起点 · 七猫 · 掌阅 · 多看 · 本地电子书**
 
 <p>
-  <a href="https://github.com/dengcb/weixin-reader-desktop/releases"><img src="https://img.shields.io/badge/release-v2.3.0-orange?style=flat-square" alt="Release"></a>
+  <a href="https://github.com/dengcb/weixin-reader-desktop/releases"><img src="https://img.shields.io/badge/release-v2.3.1-orange?style=flat-square" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/github/downloads/dengcb/weixin-reader-desktop/total?style=flat-square&color=green" alt="Downloads">
   <img src="https://img.shields.io/badge/Tauri-v2-24C8D5?style=flat-square&logo=tauri&logoColor=white" alt="Tauri">
   <img src="https://img.shields.io/badge/Platform-macOS-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS">
   <img src="https://img.shields.io/badge/Windows-0078D4?style=flat-square" alt="Windows">
+  <img src="https://img.shields.io/badge/Linux-x86__64-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux x86_64">
 </p>
 
 <p>
@@ -82,7 +83,7 @@ CPU 占用低
 
 ```
 ✓ macOS 原生菜单栏            ✓ 窗口位置/大小记忆
-✓ 完整键盘快捷键               ✓ 恢复最后阅读页面
+✓ 完整键盘快捷键（可自定义）   ✓ 恢复最后阅读页面
 ✓ 多显示器支持                 ✓ 一键移动窗口
 ```
 
@@ -237,11 +238,19 @@ GitHub 版首次启动预装微信读书。商店版可前往「设置 → 内�
 <td>🪟 Windows ARM64 (Snapdragon X)</td>
 <td><code>weixin-reader-x.x.x-windows-aarch64-setup.exe</code></td>
 </tr>
+<tr>
+<td>🐧 Linux x86_64 (Ubuntu 24.04+)</td>
+<td><code>weixin-reader-x.x.x-linux-x86_64.deb</code></td>
+</tr>
+<tr>
+<td>🐧 Linux ARM64</td>
+<td><code>weixin-reader-x.x.x-linux-aarch64.deb</code></td>
+</tr>
 </table>
 
-### 🐧 Linux 构建（实验性）
+### 🐧 Linux（x86_64）
 
-Linux 适配与验证范围见 [Linux 使用与验收指南](docs/LINUX.md)。在 Ubuntu 24.04 x86_64 上构建 `.deb` 和 AppImage，首次启动与 GitHub 桌面版一样预装微信读书：
+正式 release 通过 GitHub Actions 在 Ubuntu 24.04 原生构建 `.deb`（Debian/Ubuntu 系，x86_64 与 ARM64 双架构）并随 draft 发布（无自动更新：应用内「检查更新」会提示手动下载并打开 Releases 最新页）。仅提供 deb，不打包 AppImage/RPM/Flatpak。Linux 适配与验证范围见 [Linux 使用与验收指南](docs/LINUX.md)。自行构建时首次启动与 GitHub 桌面版一样预装微信读书：
 
 ```bash
 sudo apt-get update
@@ -250,7 +259,7 @@ bun install --frozen-lockfile
 bun run build:linux
 ```
 
-产物在 `src-tauri/target/release/bundle/`。Linux CI 会运行原生测试并提供安装包供验收。发布前需完成真实账号登录和阅读验收；目前不承诺语音识别、小米遥控器专用 HID 或 Wayland 后台全局快捷键。
+产物在 `src-tauri/target/release/bundle/`。PR/手动触发的 Linux CI 会运行原生测试并提供安装包供验收；正式 release 的 Linux 资产由 release workflow 的 `linux-x86_64` / `linux-aarch64` job 发布。发布前需完成真实账号登录和阅读验收；目前不承诺语音识别、小米遥控器专用 HID 或 Wayland 后台全局快捷键。
 
 ### 🪟 Windows 构建
 
@@ -305,7 +314,7 @@ bun run debug:intel  # Intel
 
 ```bash
 bun run release:all      # 正式构建 macOS ARM + Intel，生成发布元数据
-bun run release:upload   # 创建 tag/draft、上传 macOS、触发 Windows x64 + ARM64 workflow
+bun run release:upload   # 创建 tag/draft、上传 macOS、触发 Windows x64 + ARM64 与 Linux x86_64 + ARM64 workflow
 bun run release:status   # 查看 Windows workflow、资产、SHA-256 和 Authenticode
 bun run release:publish  # 校验全部平台、生成 latest.json、输入完整 tag 后发布
 

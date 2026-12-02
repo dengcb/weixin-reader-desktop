@@ -288,7 +288,7 @@ describe('Tauri application contracts', () => {
     expect(commands).toContain('pub fn sync_immersive_title_bar');
 
     // 书城浮层：原生 ⌘/Ctrl+L 唤起应用自有窗口，页面不再渲染/控制它。
-    expect(menu).toContain('Some("CmdOrCtrl+L")');
+    expect(menu).toContain('shortcut_catalog::accelerator_for(&document, "show_bookstore_switcher")');
     expect(menu).toContain('"show_bookstore_switcher"');
     expect(switcherCapability.windows).toEqual(['bookstore-switcher']);
     expect(overlay).not.toContain('BookstoreSwitcherController');
@@ -314,8 +314,9 @@ describe('Tauri application contracts', () => {
     expect(switcherWindow).toContain('bookstore-switcher:advance');
     expect(switcherWindow).toContain('bookstore-switcher:commit');
     expect(switcherWindow).not.toContain('set_menu_enabled_by_id');
-    expect(switcherWindow).toContain('emit_to(LABEL, ADVANCE_EVENT, ())');
+    expect(switcherWindow).toContain('"token": switcher_token(');
     const switcherPage = await readText('src/windows/bookstore-switcher.html');
+    expect(switcherPage).toContain('cycleToken');
     expect(switcherPage).toContain('--current-ring');
     expect(switcherPage).toContain('.item.current .icon-wrap img');
     expect(switcherPage).toContain("listen?.('bookstore-switcher:commit'");
@@ -510,15 +511,14 @@ describe('Tauri application contracts', () => {
     expect(model).not.toContain('"hide_cursor"');
     expect(menu).not.toContain('hide_cursor');
     expect(menu).toContain('Some("CmdOrCtrl+Shift+O")');
-    expect(menu).toContain('Some("CmdOrCtrl+O")');
-    expect(menu).toContain('Some("CmdOrCtrl+P")');
-    expect(menu).toContain('Some("CmdOrCtrl+8")');
-    expect(inject).toContain("'o': 'hide_toolbar'");
-    expect(inject).toContain("'p': 'hide_navbar'");
-    expect(inject).toContain("'8': 'show_memory'");
+    expect(menu).toContain('shortcut_catalog::accelerator_for(&document, "hide_toolbar")');
+    expect(menu).toContain('shortcut_catalog::accelerator_for(&document, "hide_navbar")');
+    expect(menu).toContain('shortcut_catalog::accelerator_for(&document, "show_memory")');
+    expect(inject).toContain('buildCodeActionMap(');
+    expect(inject).toContain('customCodeMap[e.code]');
     expect(inject).toContain("? 'open_local_book'");
-    expect(localReader).toContain("o: 'hide_toolbar'");
-    expect(localReader).toContain("'8': 'show_memory'");
+    expect(localReader).toContain('{ includeNavbar: false }');
+    expect(localReader).toContain('customCodeMap[event.code]');
     expect(localReader).toContain("? 'open_local_book'");
     expect(localReader).not.toContain("p: 'hide_navbar'");
     // 语音翻页：触发复用菜单动作链路，强制设备端识别，不模拟键盘输入。
@@ -554,6 +554,38 @@ describe('Tauri application contracts', () => {
     expect(settings).toContain('set_enabled_source_path');
     expect(settingsCapability.permissions).toContain('allow-set-content-source-enabled');
     expect(settingsCapability.permissions).toContain('allow-claim-settings-target');
+    expect(settingsCapability.permissions).toContain('allow-get-shortcut-catalog');
+    // 自定义快捷键 UI：说明合并下移、标题行两按钮、7 项可自定义、页内捕获浮层。
+    expect(settingsPage).toContain('id="shortcutEditToggle"');
+    expect(settingsPage).toContain('id="shortcutResetAll"');
+    expect(settingsPage).toContain('id="shortcutOverlay"');
+    // Linux 不接自动更新：检查更新改为提示手动下载并打开 Releases 最新页。
+    expect(settingsPage).toContain("releases/latest");
+    expect(settingsPage).toContain('手动更新');
+    expect(settingsPage).toContain('Linux 为手动更新，此项不生效。');
+    expect(settingsPage.match(/data-shortcut-id="/g)).toHaveLength(7);
+    expect(settingsPage).toContain('macOS 使用 Command，Windows/Linux 使用 Ctrl；正文单键由当前阅读来源决定。菜单中的动作会根据当前页面能力启用');
+    expect(settingsPage).not.toContain('class="group-intro" data-search="快捷键参考');
+    // 空闲禁用的快捷键按钮不得沿用忙态 wait 转圈光标。
+    expect(settingsPage).toContain('#shortcutResetAll:disabled, #shortcutResetOne:disabled, #shortcutSave:disabled { cursor:default; }');
+  });
+
+  it('keeps the shortcut catalog as the single key source with write-time validation', async () => {
+    const [catalog, settings, runtime, menu] = await Promise.all([
+      readText('src-tauri/src/shortcut_catalog.rs'),
+      readText('src-tauri/src/settings.rs'),
+      readText('src-tauri/src/shortcut_runtime.rs'),
+      readText('src-tauri/src/menu.rs'),
+    ]);
+    expect(catalog).toContain('default_token: "Backquote"');
+    expect(catalog).toContain('pub fn validate_shortcut_keys');
+    expect(catalog).toContain('pub fn catalog_payload');
+    expect(settings).toContain('validate_shortcut_keys(&prospective)');
+    expect(settings).toContain('"shortcutKeys": {}');
+    expect(settings).toContain('shortcut_runtime::sync');
+    expect(runtime).toContain('rebuild_full_menu');
+    expect(runtime).toContain('unregister(previous_shortcut)');
+    expect(menu).toContain('let document = settings::read_settings(handle)');
   });
 
   it('keeps dangerous native capabilities out of the remote reading window', async () => {
@@ -580,6 +612,7 @@ describe('Tauri application contracts', () => {
       'allow-ensure-font-cache',
       'allow-get-app-name',
       'allow-get-settings',
+      'allow-get-shortcut-catalog',
       'allow-patch-settings',
       'allow-get-reading-position',
       'allow-save-reading-position',

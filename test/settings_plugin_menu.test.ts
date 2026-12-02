@@ -85,7 +85,7 @@ function mountSettingsForPlugins(options: {
   }
 }
 
-async function flushMicrotasks(rounds = 8) {
+async function flushMicrotasks(rounds = 24) {
   for (let i = 0; i < rounds; i += 1) await Promise.resolve();
 }
 

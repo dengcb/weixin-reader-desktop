@@ -39,6 +39,7 @@
     "allow-ensure-font-cache",
     "allow-get-app-name",
     "allow-get-settings",
+    "allow-get-shortcut-catalog",
     "allow-patch-settings",
     "allow-get-reading-position",
     "allow-save-reading-position",

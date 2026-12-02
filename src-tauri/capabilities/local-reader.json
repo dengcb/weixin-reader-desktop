@@ -24,6 +24,7 @@
     "allow-get-immersive-title-bar",
     "allow-get-app-name",
     "allow-get-settings",
+    "allow-get-shortcut-catalog",
     "allow-patch-settings",
     "allow-get-local-book",
     "allow-get-local-books",

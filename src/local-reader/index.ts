@@ -3,6 +3,7 @@ import { registerSameOriginPointerDocument } from '../scripts/core/iframe_keyboa
 import { createSiteContext } from '../scripts/core/site_context';
 import { setLocalReaderController, type LocalReaderController } from '../scripts/core/local_runtime_bridge';
 import { settingsStore } from '../scripts/core/settings_store';
+import { buildCodeActionMap, resolveShortcutTokens, type ShortcutCatalog } from '../scripts/core/shortcuts';
 import { invoke, listen, logToFile, waitForTauri } from '../scripts/core/tauri';
 import type { Chapter, PluginAPI } from '../scripts/core/plugin_types';
 import { EPUB_DOCUMENT_TYPES, chapterBreakCss as buildChapterBreakCss, sanitizeEpubMarkup, wrapSvgSpineDocument } from './epub_security';
@@ -300,6 +301,7 @@ class LocalReader implements LocalReaderController {
   private typography: LocalTypography = { ...DEFAULT_TYPOGRAPHY };
   private pluginAPI: PluginAPI | null = null;
   private unsubscribeSettings: (() => void) | null = null;
+  private unsubscribeShortcuts: (() => void) | null = null;
   private ready = false;
   private fixedLayout = false;
   private currentSection = 0;
@@ -1719,10 +1721,26 @@ class LocalReader implements LocalReaderController {
   private setupKeyboard(): void {
     const isWindows = navigator.userAgent.includes('Windows');
     const shortcutMap: Record<string, string> = {
-      ',': 'settings', r: 'refresh', '[': 'back', ']': 'forward', i: 'auto_flip',
-      '=': 'zoom_in', '-': 'zoom_out', '0': 'zoom_reset', '9': 'reader_wide',
-      '8': 'show_memory', o: 'hide_toolbar',
+      ',': 'settings', r: 'refresh', '[': 'back', ']': 'forward',
+      '=': 'zoom_in', '-': 'zoom_out', '0': 'zoom_reset',
     };
+    // 可自定义后缀按物理键码运行时解析；本地页故意不含 hide_navbar（契约测试钉死）。
+    let shortcutCatalog: ShortcutCatalog | null = null;
+    let customCodeMap: Record<string, string> = {};
+    const refreshCustomShortcuts = () => {
+      customCodeMap = buildCodeActionMap(
+        resolveShortcutTokens(settingsStore.getGlobal(), shortcutCatalog),
+        { includeNavbar: false },
+      );
+    };
+    void invoke<ShortcutCatalog>('get_shortcut_catalog')
+      .then((catalog) => {
+        shortcutCatalog = catalog;
+        refreshCustomShortcuts();
+      })
+      .catch(() => undefined);
+    this.unsubscribeShortcuts = settingsStore.subscribe(refreshCustomShortcuts);
+    refreshCustomShortcuts();
     this.keyHandler = (event: KeyboardEvent) => {
       // 按键原始键值落盘：用于裁决遥控器事件是否到达前端及键值形态
       localReaderLog('key_event', { key: event.key, code: event.code, keyCode: event.keyCode });
@@ -1802,7 +1820,7 @@ class LocalReader implements LocalReaderController {
         const normalizedKey = event.key.toLowerCase();
         const action = normalizedKey === 'o' && event.shiftKey
           ? 'open_local_book'
-          : shortcutMap[normalizedKey];
+          : (shortcutMap[normalizedKey] ?? customCodeMap[event.code]);
         if (action) {
           event.preventDefault();
           event.stopImmediatePropagation();
@@ -1904,6 +1922,8 @@ class LocalReader implements LocalReaderController {
     this.resizeHandler = null;
     this.unsubscribeSettings?.();
     this.unsubscribeSettings = null;
+    this.unsubscribeShortcuts?.();
+    this.unsubscribeShortcuts = null;
     this.runtime?.destroy();
     this.runtime = null;
     this.renderer?.destroy?.();

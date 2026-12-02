@@ -57,6 +57,12 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
     if !github_channel(app) {
         return;
     }
+    // Linux 仅手动更新（deb 覆盖安装）：不启动后台 updater 循环，
+    // 避免对不含 Linux 平台的更新清单空转/误报。
+    #[cfg(target_os = "linux")]
+    {
+        return;
+    }
     let app_handle = app.clone();
 
     // Spawn background task

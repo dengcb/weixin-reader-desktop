@@ -58,6 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "confirm_pending_plugin_install",
             "cancel_pending_plugin_install",
             "get_settings",
+            "get_shortcut_catalog",
             "patch_settings",
             "get_reading_position",
             "save_reading_position",

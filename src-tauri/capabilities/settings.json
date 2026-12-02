@@ -16,6 +16,7 @@
     "allow-get-app-name",
     "allow-get-app-version",
     "allow-get-settings",
+    "allow-get-shortcut-catalog",
     "allow-patch-settings",
     "allow-set-content-source-enabled",
     "allow-claim-settings-target",

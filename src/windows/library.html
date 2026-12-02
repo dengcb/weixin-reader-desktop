@@ -86,8 +86,28 @@
     const isWindows = navigator.userAgent.includes('Windows');
     const windowsActions = {
       ',': 'settings', r: 'refresh', '=': 'zoom_in', '-': 'zoom_out',
-      '0': 'zoom_reset', o: 'hide_toolbar',
+      '0': 'zoom_reset',
     };
+    // 可自定义后缀按物理键码运行时解析（设置→阅读与操作）；stealth/书城浮层归壳层。
+    let shortcutCatalog = [];
+    let customActions = {};
+    const refreshCustomActions = (global) => {
+      customActions = {};
+      for (const item of shortcutCatalog) {
+        if (item.id === 'stealth' || item.id === 'show_bookstore_switcher') continue;
+        const token = (global && global.shortcutKeys && global.shortcutKeys[item.id]) || item.defaultToken;
+        customActions[token] = item.id;
+      }
+    };
+    if (invoke) {
+      invoke('get_shortcut_catalog').then((catalog) => {
+        shortcutCatalog = (catalog && catalog.customizable) || [];
+        return invoke('get_settings');
+      }).then((doc) => refreshCustomActions(doc && doc.global)).catch(() => {});
+      window.__TAURI__?.event?.listen?.('settings-updated', (e) => {
+        refreshCustomActions(e.payload && e.payload.global);
+      });
+    }
     window.addEventListener('keydown', (event) => {
       if (!invoke) return;
       if (isWindows && event.key === 'F11') {
@@ -111,7 +131,7 @@
       }
       const action = key === 'o' && event.shiftKey
         ? 'open_local_book'
-        : windowsActions[key];
+        : (windowsActions[key] || customActions[event.code]);
       if (!action) return;
       event.preventDefault();
       event.stopImmediatePropagation();

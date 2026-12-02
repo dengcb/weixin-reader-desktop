@@ -52,7 +52,8 @@ pub fn default_settings() -> Value {
                 "active": false,
                 "interval": 15,
                 "keepAwake": true
-            }
+            },
+            "shortcutKeys": {}
         },
         "sites": {},
         "pluginConfigs": {}
@@ -187,6 +188,11 @@ impl SettingsRepository {
             return Ok(PatchOutcome::Conflict { latest: current });
         }
 
+        // 快捷键键位落盘前的边界校验：未知项/非法 token/冲突直接拒绝，不污染文档。
+        let mut prospective = current.clone();
+        apply_patch(&mut prospective, patch);
+        crate::shortcut_catalog::validate_shortcut_keys(&prospective)?;
+
         apply_patch(&mut current, patch);
         current["schemaVersion"] = json!(SETTINGS_SCHEMA_VERSION);
         let next_version = version.checked_add(1).ok_or("Settings version overflow")?;
@@ -308,6 +314,7 @@ pub fn patch_settings<R: Runtime>(
     expected_version: u64,
     patch: SettingsPatch,
 ) -> Result<PatchOutcome, String> {
+    let previous = read_settings(&app)?;
     let outcome =
         SettingsRepository::patch_path(&get_settings_path(&app), expected_version, &patch)?;
     let PatchOutcome::Applied { settings: current } = &outcome else {
@@ -322,6 +329,7 @@ pub fn patch_settings<R: Runtime>(
     crate::commands::sync_immersive_title_bar(&app);
     // 实时同步主窗口首绘快照（内部按内容哈希去重，不相关设置变更直接短路）。
     crate::boot_snapshot::refresh_main_boot_snapshot(&app);
+    crate::shortcut_runtime::sync(&app, &previous, current);
     Ok(outcome)
 }
 
@@ -330,11 +338,13 @@ pub fn update_setting<R: Runtime>(
     path: &str,
     value: Value,
 ) -> Result<Value, String> {
+    let previous = read_settings(app)?;
     let current = SettingsRepository::update_path(&get_settings_path(app), path, value)?;
     let _ = app.emit("settings-updated", &current);
     crate::voice_turner::sync_from_settings(app, &current);
     crate::commands::sync_immersive_title_bar(app);
     crate::boot_snapshot::refresh_main_boot_snapshot(app);
+    crate::shortcut_runtime::sync(app, &previous, &current);
     Ok(current)
 }
 
@@ -404,6 +414,45 @@ mod tests {
         assert_eq!(default_settings()["global"]["voicePageTurn"], false);
         assert_eq!(default_settings()["global"]["voicePageTurnPhrase"], "翻页");
         assert!(default_settings()["global"].get("enabledPlugins").is_none());
+    }
+
+    #[test]
+    fn shortcut_patch_rejects_conflicts_and_accepts_free_keys() {
+        let path = temporary_settings_path("shortcut-validate");
+        let mut patch = SettingsPatch::default();
+        patch.global = Some(json!({ "shortcutKeys": { "stealth": "KeyR" } }));
+        let error = SettingsRepository::patch_path(&path, 0, &patch).unwrap_err();
+        assert!(error.contains("冲突"), "{error}");
+        let untouched = SettingsRepository::read_path(&path).unwrap();
+        assert_eq!(
+            crate::shortcut_catalog::effective_token(&untouched, "stealth"),
+            "Backquote"
+        );
+        patch.global = Some(json!({ "shortcutKeys": { "stealth": "Escape" } }));
+        let outcome = SettingsRepository::patch_path(&path, 0, &patch).unwrap();
+        let PatchOutcome::Applied { settings } = outcome else {
+            panic!("expected applied");
+        };
+        assert_eq!(settings["global"]["shortcutKeys"]["stealth"], "Escape");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn shortcut_reset_null_restores_defaults() {
+        let path = temporary_settings_path("shortcut-reset");
+        let mut patch = SettingsPatch::default();
+        patch.global = Some(json!({ "shortcutKeys": { "stealth": "Escape" } }));
+        SettingsRepository::patch_path(&path, 0, &patch).unwrap();
+        patch.global = Some(json!({ "shortcutKeys": Value::Null }));
+        let outcome = SettingsRepository::patch_path(&path, 1, &patch).unwrap();
+        let PatchOutcome::Applied { settings } = outcome else {
+            panic!("expected applied");
+        };
+        assert_eq!(
+            crate::shortcut_catalog::effective_token(&settings, "stealth"),
+            "Backquote"
+        );
+        cleanup(&path);
     }
 
     #[test]

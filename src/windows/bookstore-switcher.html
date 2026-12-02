@@ -120,6 +120,8 @@
       panel.append(track);
     };
 
+    // 连按前进的键位跟随自定义：壳层随 show/advance 事件下发当前物理键码。
+    let cycleToken = 'KeyL';
     const advance = () => {
       cancelled = false;
       if (items.length) {
@@ -164,9 +166,12 @@
         cancel();
         return;
       }
-      // 按住 Cmd/Ctrl 连按 L：前进一格（OS 自动重复忽略）
-      const isL = event.key?.toLowerCase() === 'l' || event.code === 'KeyL';
-      if (isL && (event.metaKey || event.ctrlKey) && !event.repeat) {
+      // 按住 Cmd/Ctrl 连按自定义键：前进一格（OS 自动重复忽略）
+      const cycleFallback = /^Key[A-Z]$/.test(cycleToken) ? cycleToken.slice(3).toLowerCase()
+        : /^Digit[0-9]$/.test(cycleToken) ? cycleToken.slice(5)
+        : cycleToken === 'Backquote' ? '`' : cycleToken.toLowerCase();
+      const isCycleKey = event.code === cycleToken || (!event.code && event.key?.toLowerCase() === cycleFallback);
+      if (isCycleKey && (event.metaKey || event.ctrlKey) && !event.repeat) {
         event.preventDefault();
         advance();
         return;
@@ -201,9 +206,13 @@
     });
 
     listen?.('bookstore-switcher:show', (event) => {
+      cycleToken = event.payload?.token || cycleToken;
       void open(event.payload?.advance === true);
     });
-    listen?.('bookstore-switcher:advance', () => advance());
+    listen?.('bookstore-switcher:advance', (event) => {
+      cycleToken = event.payload?.token || cycleToken;
+      advance();
+    });
     listen?.('bookstore-switcher:commit', () => commit(selected));
   </script>
 </body>

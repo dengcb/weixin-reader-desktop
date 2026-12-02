@@ -787,6 +787,12 @@ pub fn get_immersive_title_bar<R: Runtime>(
     Ok(immersive_hidden_for_url(&app, &url))
 }
 
+#[tauri::command]
+pub fn get_shortcut_catalog<R: Runtime>(app: AppHandle<R>) -> Result<serde_json::Value, String> {
+    let document = crate::settings::read_settings(&app)?;
+    Ok(crate::shortcut_catalog::catalog_payload(&document))
+}
+
 static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 /// 闲置隐藏鼠标指针（OS 层）。CSS `cursor:none` 穿不进同源 iframe（且 WebKit

@@ -32,6 +32,8 @@ export interface GlobalSettings {
     interval: number;
     keepAwake: boolean;
   };
+  /** 自定义快捷键后缀（物理键码）；null/缺省 = 全部出厂键位。 */
+  shortcutKeys?: Record<string, string> | null;
 }
 
 export interface AppSettings {
@@ -67,6 +69,7 @@ const defaultDocument = (): AppSettings => ({
     immersiveTitleBar: false,
     showReadingPercent: false,
     autoFlip: { active: false, interval: 15, keepAwake: true },
+    shortcutKeys: {},
   },
   sites: {},
   pluginConfigs: {},
@@ -77,7 +80,11 @@ const normalizeDocument = (value: AppSettings | null | undefined): AppSettings =
   ...value,
   schemaVersion: 2,
   _version: value?._version ?? 0,
-  global: { ...defaultDocument().global, ...(value?.global ?? {}) },
+  global: {
+    ...defaultDocument().global,
+    ...(value?.global ?? {}),
+    shortcutKeys: value?.global?.shortcutKeys ?? {},
+  },
   sites: value?.sites ?? {},
   pluginConfigs: value?.pluginConfigs ?? {},
 });
@@ -221,6 +228,7 @@ private async initialize(generation: number): Promise<void> {
       'enableRemoteController',
       'enabledPlugins',
       'autoFlip',
+      'shortcutKeys',
     ];
     const siteKeys: (keyof SiteSettings)[] = [
       'zoom',

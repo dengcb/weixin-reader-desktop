@@ -10,6 +10,8 @@ import {
 import { attachEventToSameOriginIframes, attachKeyboardToSameOriginIframes } from './core/iframe_keyboard';
 import { log } from './core/logger';
 import { invoke, listen } from './core/tauri';
+import { settingsStore } from './core/settings_store';
+import { buildCodeActionMap, resolveShortcutTokens, type ShortcutCatalog } from './core/shortcuts';
 import {
   ensureExitButton,
   isEdgeHit,
@@ -77,20 +79,23 @@ async function main(): Promise<void> {
   // 同源 iframe 文档（复用 remote_manager 已有的转发工具）。
   const isWindows = navigator.userAgent.includes('Windows');
 
-  // Ctrl+键 → 菜单动作映射表（仅 Windows 生效，macOS 走原生菜单 accelerator）
+  // Ctrl+键 → 菜单动作映射表（仅 Windows 生效，macOS 走原生菜单 accelerator）。
+  // 固定键保留字面；可自定义项的后缀按物理键码运行时解析（设置→阅读与操作）。
   const windowsShortcutMap: Record<string, string> = {
     ',': 'settings',
     'r': 'refresh',
     '[': 'back',
     ']': 'forward',
-    'i': 'auto_flip',
     '=': 'zoom_in',
     '-': 'zoom_out',
     '0': 'zoom_reset',
-    '8': 'show_memory',
-    '9': 'reader_wide',
-    'o': 'hide_toolbar',
-    'p': 'hide_navbar',
+  };
+  let shortcutCatalog: ShortcutCatalog | null = null;
+  let customCodeMap: Record<string, string> = {};
+  const refreshCustomShortcuts = () => {
+    customCodeMap = buildCodeActionMap(
+      resolveShortcutTokens(settingsStore.getGlobal(), shortcutCatalog),
+    );
   };
 
   const shortcutHandler = (e: KeyboardEvent) => {
@@ -132,7 +137,7 @@ async function main(): Promise<void> {
       const normalizedKey = rawKey || (codeMap[e.code] ?? '');
       const action = normalizedKey === 'o' && e.shiftKey
         ? 'open_local_book'
-        : windowsShortcutMap[normalizedKey];
+        : (windowsShortcutMap[normalizedKey] ?? customCodeMap[e.code]);
       if (action) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -142,6 +147,18 @@ async function main(): Promise<void> {
   };
 
   window.addEventListener('keydown', shortcutHandler, true); // capture 阶段拦截，比 WebView2 默认行为更早
+  void invoke<ShortcutCatalog>('get_shortcut_catalog')
+    .then((catalog) => {
+      shortcutCatalog = catalog;
+      refreshCustomShortcuts();
+    })
+    .catch(() => undefined);
+  void settingsStore.init()
+    .then(() => {
+      refreshCustomShortcuts();
+      settingsStore.subscribe(refreshCustomShortcuts);
+    })
+    .catch(() => undefined);
   // 同源 iframe 转发：正文 frame 内按键同样可达（跨域 frame 无法转发，见工具注释）。
   // 转发器内部的 observe 已改为 DOMContentLoaded 后再挂（见 iframe_keyboard 顶部
   // 注释），但任何挂载异常都不允许炸穿 main()：快捷键转发属增强能力，失败
