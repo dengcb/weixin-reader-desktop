@@ -1,0 +1,61 @@
+name: Linux
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux x86_64 (WebKitGTK)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl file libxdo-dev libssl-dev librsvg2-dev patchelf xdg-utils libayatana-appindicator3-dev xvfb xauth dbus-x11 webkit2gtk-driver fonts-noto-cjk
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: linux-x86_64-${{ hashFiles('src-tauri/Cargo.lock') }}
+      - name: Prepare frontend
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Test native code
+        run: dbus-run-session -- xvfb-run -a cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - name: Build Debian package and AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: bun run build:linux
+      - name: Verify Debian package installation
+        run: sudo dpkg --install src-tauri/target/release/bundle/deb/*.deb
+      - name: Install native test driver
+        run: cargo install tauri-driver --version 2.2.0 --locked
+      - name: Exercise the compiled WebKitGTK application
+        run: dbus-run-session -- xvfb-run -a python3 e2e/tests/test_linux_native.py /usr/bin/weixin-reader --expect-weread
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          if-no-files-found: error
+          path: |
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/appimage/*.AppImage

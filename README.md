@@ -239,6 +239,19 @@ GitHub 版首次启动预装微信读书。商店版可前往「设置 → 内�
 </tr>
 </table>
 
+### 🐧 Linux 构建（实验性）
+
+Linux 适配与验证范围见 [Linux 使用与验收指南](docs/LINUX.md)。在 Ubuntu 24.04 x86_64 上构建 `.deb` 和 AppImage，首次启动与 GitHub 桌面版一样预装微信读书：
+
+```bash
+sudo apt-get update
+sudo apt-get install build-essential curl pkg-config libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev patchelf xdg-utils
+bun install --frozen-lockfile
+bun run build:linux
+```
+
+产物在 `src-tauri/target/release/bundle/`。Linux CI 会运行原生测试并提供安装包供验收。发布前需完成真实账号登录和阅读验收；目前不承诺语音识别、小米遥控器专用 HID 或 Wayland 后台全局快捷键。
+
 ### 🪟 Windows 构建
 
 正式版本通过 GitHub Actions 原生 runner 构建 x64 和 ARM64 两个 NSIS 安装包。需要自行打包的 Windows 开发者，在对应架构的 Windows 环境运行：

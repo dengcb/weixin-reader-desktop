@@ -244,6 +244,16 @@
           );
         }
       };
+      // Linux 暂无原生语音/HID 后端；普通蓝牙方向键仍走键盘翻页。
+      if (/Linux/.test(navigator.userAgent)) {
+        for (const id of ['voicePageTurn', 'voicePageTurnPhrase']) {
+          const control = document.getElementById(id);
+          if (control) { control.disabled = true; control.closest('.setting-row')?.setAttribute('aria-disabled', 'true'); }
+        }
+        const remoteDescription = document.getElementById('enableRemoteController')?.closest('.setting-row')?.querySelector('.setting-desc');
+        if (remoteDescription) remoteDescription.textContent = 'Linux 支持系统发送的标准方向键；小米专用 HID、语音键和电源键暂不可用。';
+        document.getElementById('voicePageTurnDesc').textContent = 'Linux 暂不支持本机语音识别与遥控器麦克风。';
+      }
       const normalize = (value) => ({ schemaVersion:2, _version:Number(value?._version || 0), global:{ autoUpdate:true,lastPage:true,rememberSite:true,hideCursor:false,immersiveTitleBar:false,showReadingPercent:false,enableRemoteController:true,voicePageTurn:false,voicePageTurnPhrase:'翻页',autoFlip:{active:false,interval:15,keepAwake:true},...(value?.global || {}) }, sites:value?.sites || {}, pluginConfigs:value?.pluginConfigs || {} });
       const acceptSettings = (value) => { const next=normalize(value); if (!documentState || next._version >= documentState._version) documentState=next; return documentState; };
       const readSettings = async () => acceptSettings(await invoke('get_settings'));

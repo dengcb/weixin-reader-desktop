@@ -35,7 +35,8 @@
     "release:status": "bun src/scripts/release.ts status",
     "release:publish": "bun src/scripts/release.ts publish",
     "build:store": "tauri build --bundles nsis",
-    "build:github": "tauri build --config src-tauri/tauri.github.conf.json"
+    "build:github": "tauri build --config src-tauri/tauri.github.conf.json",
+    "build:linux": "tauri build --config src-tauri/tauri.github.conf.json --config src-tauri/tauri.linux.conf.json -- --locked"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.11.1"

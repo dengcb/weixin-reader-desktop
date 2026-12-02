@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-atreader-plugin">
+    <comment>Atreader plugin package</comment>
+    <comment xml:lang="zh_CN">艾特阅读插件安装包</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.atrd"/>
+  </mime-type>
+</mime-info>

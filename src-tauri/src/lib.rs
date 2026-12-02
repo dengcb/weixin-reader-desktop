@@ -681,7 +681,7 @@ pub fn run() {
                 }
             };
 
-            let app_name = app.config().product_name.clone().unwrap_or("艾特阅读".to_string());
+            let app_name = commands::get_app_name(app.handle().clone());
 
             // 启动页是短生命周期的品牌遮罩；主阅读窗口在后台恢复上次页面，
             // 页面稳定后再显示，避免用户看到远程站点重定向与本地页面装配过程。
@@ -718,6 +718,7 @@ pub fn run() {
             // - Implement window focus instead of creating duplicates
             // - Add site-specific locking in settings manager
 
+            // Linux 使用 WebKitGTK 原生 UA，避免伪装 Chromium 触发错误的引擎能力检测。
             // Platform-specific User-Agent
             // Windows: 不设置自定义 UA，使用 WebView2 原生 UA。
             //   原因：硬编码 UA 版本会与 WebView2 底层真实的 Sec-CH-UA 版本产生矛盾
@@ -728,7 +729,7 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             let user_agent: Option<&str> = None;
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-            let user_agent: Option<&str> = Some("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            let user_agent: Option<&str> = None;
 
             let mut builder = WebviewWindowBuilder::new(app, "main", url)
                 .title(&app_name)
@@ -739,15 +740,15 @@ pub fn run() {
                 // 不再画自己的默认白底，见 Cargo.toml macos-private-api）。
                 .background_color(Color::from((26, 26, 26)))
                 .visible(false);
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             {
-                // Windows：先注入不可变 launchedAt 桩脚本与 inject.js；完整快照在 build() 后
-                // 通过 WebView2 AddScriptToExecuteOnDocumentCreated 注册，便于会话内热替换。
+                // Windows/Linux：先注入不可变 launchedAt 桩脚本与 inject.js；完整快照在 build() 后
+                // 通过各平台的用户脚本 API 注册，便于会话内热替换。
                 builder = builder
-                    .initialization_script(boot_snapshot::build_windows_launch_stub())
+                    .initialization_script(boot_snapshot::build_launch_stub())
                     .initialization_script(inject_script);
             }
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(not(any(target_os = "windows", target_os = "linux")))]
             {
                 builder = builder
                     .initialization_script(initial_boot_script.clone())
@@ -865,8 +866,8 @@ pub fn run() {
             // 安装 tracker 拦截规则（macOS 原生 WKContentRuleList；非 macOS 为空操作）
             tracker_blocker::install(&win);
 
-            // Windows 平台注册可热替换的首绘快照脚本（非 Windows 为空操作）
-            boot_snapshot::install_windows_initial_boot_script(&win, initial_boot_script);
+            // Windows/Linux 注册可热替换的首绘快照脚本（macOS 在 builder 中注册）
+            boot_snapshot::install_initial_boot_script(&win, initial_boot_script);
 
             // 关闭 WebKit「欺诈/有害网站」红屏（掌阅 pc.ireader.com 被 Safe
             // Browsing 整域标记；非 macOS 为空操作）
