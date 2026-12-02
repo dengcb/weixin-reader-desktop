@@ -854,9 +854,7 @@ body::before{
 (function(){
   'use strict';
 
-  var REPO = 'dengcb/weixin-reader-desktop';
   var CDN_BASE = 'https://cdn.dengcb.net/reader';
-  var RELEASES_PAGE = 'https://github.com/' + REPO + '/releases/latest';
   var btn = document.getElementById('download-btn');
   var txt = document.getElementById('download-text');
   var badge = document.getElementById('platform-badge');
@@ -924,8 +922,8 @@ body::before{
     return 'weixin-reader-' + version + '-macos-' + arch + '.dmg';
   }
 
-  // 初始保底
-  btn.href = RELEASES_PAGE;
+  // 未取得版本前不放行：下载地址只来自 CDN
+  btn.removeAttribute('href');
   txt.textContent = '下载艾特阅读';
   badge.textContent = '检测中…';
 
@@ -956,12 +954,20 @@ body::before{
       badge.textContent = 'Linux';
     }
 
-    if (!data || !data.version) { sizeEl.textContent = '—'; return; }
+    if (!data || !data.version) {
+      sizeEl.textContent = '—';
+      txt.textContent = '下载链接暂不可用';
+      return;
+    }
 
     var version = data.version;
     var assetName = resolveAssetName(os, arch, version);
 
-    if (!assetName) { sizeEl.textContent = '—'; return; }
+    if (!assetName) {
+      sizeEl.textContent = '—';
+      txt.textContent = '下载链接暂不可用';
+      return;
+    }
 
     btn.href = CDN_BASE + '/v' + version + '/' + assetName;
     txt.textContent = '下载 v' + version;
@@ -977,6 +983,7 @@ body::before{
   .catch(function(){
     badge.textContent = 'macOS';
     sizeEl.textContent = '—';
+    txt.textContent = '下载链接暂不可用';
   });
 })();
 </script>
