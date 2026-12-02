@@ -318,6 +318,8 @@ bun run release:upload   # 创建 tag/draft、上传 macOS、触发 Windows x64 
 bun run release:status   # 查看 Windows workflow、资产、SHA-256 和 Authenticode
 bun run release:publish  # 校验全部平台、生成 latest.json、输入完整 tag 后发布
 
+正式版发布后，**Mirror release to R2** 把已发布文件镜像到 Cloudflare R2。应用从 `https://cdn.dengcb.net/reader/latest.json` 读清单，再从 `https://cdn.dengcb.net/reader/vX.Y.Z/` 下载安装包。清单里的平台地址仍写 GitHub Release，旧版本继续从 GitHub 下载；当前版本核对这条地址后才改走 CDN。补传或重试：Actions → Mirror release to R2，在默认分支填入已发布 tag。仓库 secrets 用 `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`，变量用 `R2_BUCKET`、`R2_ENDPOINT`。
+
 bun run release:arm      # 单架构诊断构建，不能直接正式上传
 bun run release:intel    # 单架构诊断构建，不能直接正式上传
 bun run release:clear    # 清理本地发布文件
@@ -545,7 +547,7 @@ tauri-plugin-opener        → 外部链接处理
 tauri-plugin-dialog        → 插件选择、导出与原生确认对话框
 tauri-plugin-window-state  → 各窗口位置与尺寸持久化
 tauri-plugin-log           → 2 MiB 单文件、最多 3 份日志
-tauri-plugin-updater       → GitHub Release 更新检查、下载与重启安装
+tauri-plugin-updater       → 从 cdn.dengcb.net 检查并下载已签名更新，重启安装
 tauri-plugin-global-shortcut → 摸鱼键全局热键（窗口隐藏后仍可响应）
 tauri-plugin-single-instance → 单实例与 .atrd 文件关联分发（Windows/Linux）
 ```

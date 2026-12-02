@@ -163,6 +163,17 @@ describe('CI and release contracts', () => {
     expect(releaseScript).toContain('verifyUpdaterSignature(updater, rawSignature,');
     expect(releaseScript).toContain('/releases/download/${encodeURIComponent(release.tag_name)}');
     expect(releaseScript).not.toContain('url: updaterAsset.browser_download_url');
+    const [mirrorScript, mirrorWorkflow] = await Promise.all([
+      readText('scripts/mirror-release-r2.sh'),
+      readText('.github/workflows/mirror-r2.yml'),
+    ]);
+    expect(mirrorScript).toContain('reader/$RELEASE_TAG/');
+    expect(mirrorScript).toContain('reader/latest.json');
+    expect(mirrorScript).toContain('https://github.com/${GITHUB_REPOSITORY}/releases/download/');
+    expect(mirrorWorkflow).toContain('secrets.R2_ACCESS_KEY_ID');
+    expect(mirrorWorkflow).toContain('secrets.R2_SECRET_ACCESS_KEY');
+    expect(mirrorWorkflow).toContain('vars.R2_ENDPOINT');
+    expect(mirrorWorkflow).toContain('vars.R2_BUCKET');
     expect(releaseScript).toContain('const publishedRelease = await githubRequest<GitHubRelease>');
     expect(releaseScript).toContain("prompt.question(`输入完整 tag");
     expect(releaseScript).toContain("draft: false");

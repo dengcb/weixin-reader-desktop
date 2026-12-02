@@ -285,7 +285,7 @@ input, textarea, select {
 - 启动 10 秒后首次静默检查。
 - 此后每 24 小时检查一次。
 - 正确读取 `global.autoUpdate`。
-- 使用 `tauri-plugin-updater` 和 `tauri.conf.json` 中的 GitHub Release endpoints、公钥。
+- 使用 `tauri-plugin-updater` 和 `tauri.conf.json` 中的公钥。清单来自 `https://cdn.dengcb.net/reader/latest.json`；核对其中的 GitHub 资产地址后，从 `https://cdn.dengcb.net/reader/vX.Y.Z/` 下载。
 - 后台下载成功后标记待重启，菜单显示“重启并安装”。
 - 手动安装或已下载状态调用 `app.restart()`。
 - 更新命令只授权本地设置窗口；远程主页面无法调用更新器。

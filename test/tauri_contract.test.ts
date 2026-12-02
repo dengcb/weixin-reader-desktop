@@ -20,7 +20,7 @@ const permissionIdentifier = (permission: PermissionEntry): string =>
   typeof permission === 'string' ? permission : permission.identifier;
 
 describe('Tauri application contracts', () => {
-  it('keeps updater artifacts, signed GitHub endpoints and the runtime updater plugin wired', async () => {
+  it('keeps updater artifacts, the signed CDN endpoint and the runtime updater plugin wired', async () => {
     const [config, github, source] = await Promise.all([
       readJson<{
         plugins: { updater: { endpoints: string[]; pubkey: string } };
@@ -39,10 +39,9 @@ describe('Tauri application contracts', () => {
     expect(github.bundle.createUpdaterArtifacts).toBe(true);
     expect(github.bundle.resources['../plugins/weread.atrd']).toBe('preinstalled/reader.atrd');
     expect(config.plugins.updater.pubkey.length).toBeGreaterThan(40);
-    expect(config.plugins.updater.endpoints[0]).toBe(
-      'https://github.com/dengcb/weixin-reader-desktop/releases/latest/download/latest.json',
-    );
-    expect(config.plugins.updater.endpoints).toHaveLength(3);
+    expect(config.plugins.updater.endpoints).toEqual([
+      'https://cdn.dengcb.net/reader/latest.json',
+    ]);
     expect(source).toContain('.plugin(tauri_plugin_updater::Builder::default().build())');
     expect(source).toContain('update::init(app.handle())');
   });

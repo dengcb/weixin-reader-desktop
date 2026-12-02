@@ -9,6 +9,10 @@ use tauri_plugin_updater::UpdaterExt;
 const INITIAL_CHECK_DELAY: Duration = Duration::from_secs(10);
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const SILENT_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+/// 清单里的平台 URL 仍指向 GitHub，旧客户端继续从那里下载。
+const GITHUB_RELEASES: &str = "https://github.com/dengcb/weixin-reader-desktop/releases/download";
+/// 当前客户端核对 GitHub 地址后，改从这里下载同一文件。
+const UPDATE_CDN: &str = "https://cdn.dengcb.net/reader";
 // 静默下载放 10 分钟：安装包早已不是 3MB 量级，30 秒在慢网络下每 24h 必超时
 // 中止（2026-11 审计 R-P2-5）；检查超时仍保持 10 秒。
 const SILENT_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -20,6 +24,66 @@ fn auto_update_enabled(settings: &serde_json::Value) -> bool {
         .and_then(|global| global.get("autoUpdate"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(true)
+}
+
+fn formal_version(version: &str) -> bool {
+    let mut parts = version.split('.');
+    (0..3).all(|_| {
+        parts
+            .next()
+            .is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    }) && parts.next().is_none()
+}
+
+fn host_updater_platform() -> String {
+    let os = if cfg!(target_os = "macos") {
+        "darwin"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    };
+    format!("{os}-{}", std::env::consts::ARCH)
+}
+
+fn updater_asset_name(version: &str, platform: &str) -> Option<String> {
+    let suffix = match platform {
+        "darwin-aarch64" => "macos-aarch64.app.tar.gz",
+        "darwin-x86_64" => "macos-x86_64.app.tar.gz",
+        "windows-x86_64" => "windows-x86_64-setup.exe",
+        "windows-aarch64" => "windows-aarch64-setup.exe",
+        _ => return None,
+    };
+    Some(format!("weixin-reader-{version}-{suffix}"))
+}
+
+/// 清单必须宣布官方 GitHub 资产；返回同一文件在 R2 上的地址。
+fn cdn_download_url(
+    raw: &serde_json::Value,
+    version: &str,
+    platform: &str,
+) -> Result<String, &'static str> {
+    if !formal_version(version) {
+        return Err("更新版本号无效");
+    }
+    let name = updater_asset_name(version, platform).ok_or("不支持的更新平台")?;
+    let expected = format!("{GITHUB_RELEASES}/v{version}/{name}");
+    if raw["platforms"][platform]["url"].as_str() != Some(expected.as_str()) {
+        return Err("更新包地址与官方发布不一致");
+    }
+    Ok(format!("{UPDATE_CDN}/v{version}/{name}"))
+}
+
+fn prepare_cdn_update(update: &mut tauri_plugin_updater::Update) -> Result<(), String> {
+    let platform = host_updater_platform();
+    let mirror = cdn_download_url(&update.raw_json, &update.version, &platform)?;
+    let name = updater_asset_name(&update.version, &platform).ok_or("不支持的更新平台")?;
+    let expected = format!("{GITHUB_RELEASES}/v{}/{name}", update.version);
+    if update.download_url.as_str() != expected {
+        return Err("更新包地址与官方发布不一致".into());
+    }
+    update.download_url = mirror.parse().map_err(|_| "镜像地址无效".to_string())?;
+    Ok(())
 }
 
 // State to hold the menu item for updating text
@@ -95,8 +159,12 @@ async fn check_silent<R: Runtime>(app: &AppHandle<R>) {
         let check_result = tokio::time::timeout(SILENT_CHECK_TIMEOUT, updater.check()).await;
 
         match check_result {
-            Ok(Ok(Some(update))) => {
+            Ok(Ok(Some(mut update))) => {
                 log::info!(target: "update", "Found silent update: v{}", update.version);
+                if let Err(error) = prepare_cdn_update(&mut update) {
+                    log::warn!(target: "update", "拒绝非官方更新地址: {error}");
+                    return;
+                }
                 // Disable menu item during download
                 if let Some(menu_state) = app.try_state::<MenuState<R>>() {
                     if let Ok(guard) = menu_state.check_update_item.lock() {
@@ -263,7 +331,8 @@ pub async fn install_update_now<R: Runtime>(app: AppHandle<R>) -> Result<(), Str
             // Not downloaded yet, download and install
             let updater = app.updater_builder().build().map_err(|e| e.to_string())?;
 
-            if let Some(update) = updater.check().await.map_err(|e| e.to_string())? {
+            if let Some(mut update) = updater.check().await.map_err(|e| e.to_string())? {
+                prepare_cdn_update(&mut update)?;
                 update
                     .download_and_install(|_, _| {}, || {})
                     .await
@@ -277,7 +346,8 @@ pub async fn install_update_now<R: Runtime>(app: AppHandle<R>) -> Result<(), Str
         // No state found, proceed with download
         let updater = app.updater_builder().build().map_err(|e| e.to_string())?;
 
-        if let Some(update) = updater.check().await.map_err(|e| e.to_string())? {
+        if let Some(mut update) = updater.check().await.map_err(|e| e.to_string())? {
+            prepare_cdn_update(&mut update)?;
             update
                 .download_and_install(|_, _| {}, || {})
                 .await
@@ -330,6 +400,69 @@ mod tests {
         assert_eq!(SILENT_DOWNLOAD_TIMEOUT, Duration::from_secs(10 * 60));
         assert_eq!(MANUAL_CHECK_TIMEOUT, Duration::from_secs(15));
         assert!(SILENT_DOWNLOAD_TIMEOUT > SILENT_CHECK_TIMEOUT);
+    }
+
+    #[test]
+    fn cdn_download_keeps_the_github_manifest_and_switches_the_asset_host() {
+        let version = "2.3.1";
+        let platform = "darwin-aarch64";
+        let name = "weixin-reader-2.3.1-macos-aarch64.app.tar.gz";
+        let github = format!("{GITHUB_RELEASES}/v{version}/{name}");
+        let raw = serde_json::json!({
+            "version": version,
+            "platforms": { platform: { "url": github } }
+        });
+        assert_eq!(
+            cdn_download_url(&raw, version, platform).unwrap(),
+            format!("{UPDATE_CDN}/v{version}/{name}")
+        );
+        for (platform, name) in [
+            (
+                "darwin-x86_64",
+                "weixin-reader-2.3.1-macos-x86_64.app.tar.gz",
+            ),
+            (
+                "windows-x86_64",
+                "weixin-reader-2.3.1-windows-x86_64-setup.exe",
+            ),
+            (
+                "windows-aarch64",
+                "weixin-reader-2.3.1-windows-aarch64-setup.exe",
+            ),
+        ] {
+            let raw = serde_json::json!({
+                "platforms": {
+                    platform: { "url": format!("{GITHUB_RELEASES}/v{version}/{name}") }
+                }
+            });
+            assert_eq!(
+                cdn_download_url(&raw, version, platform).unwrap(),
+                format!("{UPDATE_CDN}/v{version}/{name}")
+            );
+        }
+    }
+
+    #[test]
+    fn cdn_download_rejects_a_manifest_that_does_not_name_the_github_asset() {
+        let version = "2.3.1";
+        let platform = "windows-x86_64";
+        let official =
+            format!("{GITHUB_RELEASES}/v{version}/weixin-reader-2.3.1-windows-x86_64-setup.exe");
+        let raw = serde_json::json!({ "platforms": { platform: { "url": official } } });
+        assert!(cdn_download_url(&raw, "2.3.1-beta", platform).is_err());
+        assert!(cdn_download_url(&raw, version, "linux-x86_64").is_err());
+        let redirected = serde_json::json!({
+            "platforms": {
+                platform: { "url": format!("{UPDATE_CDN}/v{version}/weixin-reader-2.3.1-windows-x86_64-setup.exe") }
+            }
+        });
+        assert!(cdn_download_url(&redirected, version, platform).is_err());
+        let other_file = serde_json::json!({
+            "platforms": {
+                platform: { "url": format!("{GITHUB_RELEASES}/v{version}/weixin-reader-2.3.1-windows-x86_64.msi") }
+            }
+        });
+        assert!(cdn_download_url(&other_file, version, platform).is_err());
     }
 
     #[test]
