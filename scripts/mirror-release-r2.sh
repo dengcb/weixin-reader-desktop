@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# 镜像发布资产，随后把 latest.json 平台 URL 重写为公共 CDN（签名只覆盖安装包本身，URL 可安全替换）。
+# Mirror published assets verbatim. Promote only GitHub's current stable release.
 set -euo pipefail
 : "${R2_BUCKET:?}" "${R2_ENDPOINT:?}" "${GITHUB_REPOSITORY:?}" "${RELEASE_TAG:?}"
-CDN_BASE='https://cdn.dengcb.net/reader'
 [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
@@ -76,18 +75,11 @@ done
 
 latest=$(release view --json tagName --jq .tagName)
 if [[ "$latest" == "$RELEASE_TAG" ]]; then
-  # 上游 manifest 指向 GitHub，改写为上方已镜像的 CDN 路径
-  jq --arg from "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/" \
-     --arg to "${CDN_BASE}/${RELEASE_TAG}/" \
-     '(.platforms[].url) |= (if startswith($from) then ($to + .[($from | length):]) else . end)' \
-     "$index" > latest-cdn.json
-  jq -e --arg prefix "${CDN_BASE}/${RELEASE_TAG}/" \
-     'all(.platforms[]; (.url | startswith($prefix)))' latest-cdn.json >/dev/null
-  s3 put-object --bucket "$R2_BUCKET" --key reader/latest.json --body latest-cdn.json \
+  s3 put-object --bucket "$R2_BUCKET" --key reader/latest.json --body "$index" \
     --content-type application/json --cache-control 'no-cache' >/dev/null
   s3 get-object --bucket "$R2_BUCKET" --key reader/latest.json readback >/dev/null
-  cmp latest-cdn.json readback
-  echo "Published reader/latest.json for $RELEASE_TAG (CDN URLs)"
+  cmp "$index" readback
+  echo "Published reader/latest.json for $RELEASE_TAG"
 else
   echo "Mirrored $RELEASE_TAG. GitHub latest is $latest."
 fi
