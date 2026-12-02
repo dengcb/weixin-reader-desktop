@@ -855,7 +855,7 @@ body::before{
   'use strict';
 
   var REPO = 'dengcb/weixin-reader-desktop';
-  var API_URL = 'https://api.github.com/repos/' + REPO + '/releases/latest';
+  var CDN_BASE = 'https://cdn.dengcb.net/reader';
   var RELEASES_PAGE = 'https://github.com/' + REPO + '/releases/latest';
   var btn = document.getElementById('download-btn');
   var txt = document.getElementById('download-text');
@@ -941,7 +941,7 @@ body::before{
 
   Promise.all([
     archPromise,
-    fetch(API_URL).then(function(r){return r.json();}).catch(function(){return null;})
+    fetch(CDN_BASE + '/latest.json').then(function(r){return r.json();}).catch(function(){return null;})
   ])
   .then(function(results){
     var arch = results[0];
@@ -956,24 +956,23 @@ body::before{
       badge.textContent = 'Linux';
     }
 
-    if (!data) { sizeEl.textContent = '—'; return; }
+    if (!data || !data.version) { sizeEl.textContent = '—'; return; }
 
-    var version = (data.tag_name || 'latest').replace(/^v/, '');
+    var version = data.version;
     var assetName = resolveAssetName(os, arch, version);
 
     if (!assetName) { sizeEl.textContent = '—'; return; }
 
-    var found = null;
-    for (var i = 0; i < (data.assets || []).length; i++) {
-      if (data.assets[i].name === assetName) { found = data.assets[i]; break; }
-    }
-    if (found) {
-      btn.href = found.browser_download_url;
-      txt.textContent = '下载 v' + version;
-      sizeEl.textContent = (found.size / 1048576).toFixed(1) + ' MB';
-    } else {
-      sizeEl.textContent = '—';
-    }
+    btn.href = CDN_BASE + '/v' + version + '/' + assetName;
+    txt.textContent = '下载 v' + version;
+
+    // 体积经 HEAD 获取；CDN 未暴露 Content-Length 时显示 —
+    fetch(btn.href, { method: 'HEAD' })
+      .then(function(r) {
+        var len = parseInt(r.headers.get('content-length'), 10);
+        sizeEl.textContent = len > 0 ? (len / 1048576).toFixed(1) + ' MB' : '—';
+      })
+      .catch(function() { sizeEl.textContent = '—'; });
   })
   .catch(function(){
     badge.textContent = 'macOS';
