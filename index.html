@@ -877,9 +877,11 @@ body::before{
     return 'mac'; // 兜底
   }
 
-  // 架构检测（macOS 和 Windows ARM 都需要）
+  // 架构检测（macOS、Windows ARM、Linux 都需要）
   // Safari UA 在 Apple Silicon 上报 Intel，需用 UA-CH 或 WebGL
   function detectArch() {
+    // Linux ARM 的 UA 串里通常带 aarch64，Firefox 无 UA-CH 也可靠
+    if (/aarch64|arm64/i.test(navigator.userAgent)) return 'aarch64';
     if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
       return navigator.userAgentData.getHighEntropyValues(['architecture'])
         .then(function(h) {
@@ -916,7 +918,8 @@ body::before{
       return 'weixin-reader-' + version + '-windows-' + winArch + '-setup.exe';
     }
     if (os === 'linux') {
-      return null; // 暂无 Linux 构建
+      var linuxArch = arch === 'aarch64' ? 'aarch64' : 'x86_64';
+      return 'weixin-reader-' + version + '-linux-' + linuxArch + '.deb';
     }
     // mac
     return 'weixin-reader-' + version + '-macos-' + arch + '.dmg';
@@ -931,7 +934,7 @@ body::before{
 
   // mac 和 win 都需要检测架构（win 要区分 ARM/x64）
   var archPromise;
-  if (os === 'mac' || os === 'win') {
+  if (os === 'mac' || os === 'win' || os === 'linux') {
     archPromise = detectArch();
   } else {
     archPromise = Promise.resolve(null);
@@ -951,7 +954,7 @@ body::before{
     } else if (os === 'win') {
       badge.textContent = arch === 'aarch64' ? 'Windows · ARM64' : 'Windows · x64';
     } else {
-      badge.textContent = 'Linux';
+      badge.textContent = arch === 'aarch64' ? 'Linux · ARM64' : 'Linux · x86_64';
     }
 
     if (!data || !data.version) {
