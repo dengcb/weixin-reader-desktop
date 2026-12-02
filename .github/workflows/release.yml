@@ -159,7 +159,9 @@ jobs:
       - name: Sign with SignPath
         if: steps.check-signpath.outputs.available == 'true'
         id: signpath-x64
-        uses: signpath/github-action-submit-signing-request@v2
+        # v2 走已废弃的 githubactions.connectors.signpath.io，会直接返回
+        # "Invalid URL for GitHub API."。v3 改用 Pipeline Connector，入参不变。
+        uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
           organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'
@@ -301,7 +303,9 @@ jobs:
       - name: Sign with SignPath
         if: steps.check-signpath.outputs.available == 'true'
         id: signpath-arm64
-        uses: signpath/github-action-submit-signing-request@v2
+        # v2 走已废弃的 githubactions.connectors.signpath.io，会直接返回
+        # "Invalid URL for GitHub API."。v3 改用 Pipeline Connector，入参不变。
+        uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
           organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'

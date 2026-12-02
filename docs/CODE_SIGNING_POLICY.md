@@ -45,7 +45,7 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 每个 Windows job 在 stage 标准化之后、上传到 draft release 之前：
 
 1. `actions/upload-artifact@v6` 上传未签名的 exe 作为 GitHub artifact。
-2. `signpath/github-action-submit-signing-request@v2` 提交签名请求，SignPath 通过 GitHub artifact ID 拉取文件，完成 Authenticode 签名后返回。
+2. `signpath/github-action-submit-signing-request@v3` 提交签名请求，SignPath 通过 GitHub artifact ID 拉取文件，完成 Authenticode 签名后返回。v2 的旧连接器会返回 “Invalid URL for GitHub API.”，不能再退回。
 3. 下载签名后的 exe 替换原始文件，重新计算 SHA256 和 Authenticode 状态。
 4. `SIGNPATH_API_TOKEN` Secret 未配置时，签名步骤通过 `if: steps.check-signpath.outputs.available == 'true'` 自动跳过，回退到 NotSigned。
 
