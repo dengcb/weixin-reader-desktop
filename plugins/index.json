@@ -8,11 +8,11 @@
     "atrd": "/plugins/duokan.atrd"
   },
   "fanqie": {
-    "version": "1.0.3",
+    "version": "1.0.4",
     "atrd": "/plugins/fanqie.atrd"
   },
   "ireader": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "atrd": "/plugins/ireader.atrd"
   },
   "qidian": {

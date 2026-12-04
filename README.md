@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/Tauri-v2-24C8D5?style=flat-square&logo=tauri&logoColor=white" alt="Tauri">
   <img src="https://img.shields.io/badge/Platform-macOS-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS">
   <img src="https://img.shields.io/badge/Windows-0078D4?style=flat-square" alt="Windows">
-  <img src="https://img.shields.io/badge/Linux-x86__64-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux x86_64">
+  <img src="https://img.shields.io/badge/Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux">
 </p>
 
 <p>
@@ -248,7 +248,7 @@ GitHub 版首次启动预装微信读书。商店版可前往「设置 → 内�
 </tr>
 </table>
 
-### 🐧 Linux（x86_64）
+### 🐧 Linux
 
 正式 release 通过 GitHub Actions 在 Ubuntu 24.04 原生构建 `.deb`（Debian/Ubuntu 系，x86_64 与 ARM64 双架构）并随 draft 发布（无自动更新：应用内「检查更新」会提示手动下载并打开 Releases 最新页）。仅提供 deb，不打包 AppImage/RPM/Flatpak。Linux 适配与验证范围见 [Linux 使用与验收指南](docs/LINUX.md)。自行构建时首次启动与 GitHub 桌面版一样预装微信读书：
 
