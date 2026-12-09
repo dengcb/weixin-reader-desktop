@@ -146,6 +146,41 @@ describe('CI and release contracts', () => {
     expect(releaseScript).toContain("'darwin-aarch64,darwin-x86_64,windows-aarch64,windows-x86_64'");
   });
 
+  it('ships an Arch PKGBUILD that repackages the official deb without extra formats', async () => {
+    const [pkgbuild, installScript, syncVersion, releaseScript, pkg] = await Promise.all([
+      readText('packaging/arch/PKGBUILD'),
+      readText('packaging/arch/weixin-reader.install'),
+      readText('src/scripts/sync_version.ts'),
+      readText('src/scripts/release.ts'),
+      readJson<{ version: string }>('package.json'),
+    ]);
+
+    expect(pkgbuild).toContain('pkgname=weixin-reader');
+    expect(pkgbuild).toContain(`pkgver=${pkg.version}`);
+    expect(pkgbuild).toContain("arch=('x86_64' 'aarch64')");
+    expect(pkgbuild).toContain("depends=('webkit2gtk-4.1' 'gtk3')");
+    expect(pkgbuild).toContain('install=weixin-reader.install');
+    expect(pkgbuild).toContain("options=('!strip' '!debug')");
+    expect(pkgbuild).toContain('weixin-reader-${pkgver}-linux-x86_64.deb');
+    expect(pkgbuild).toContain('weixin-reader-${pkgver}-linux-aarch64.deb');
+    expect(pkgbuild).toContain('weixin-reader-${pkgver}-linux-x86_64-SHA256SUMS.txt');
+    expect(pkgbuild).toContain('weixin-reader-${pkgver}-linux-aarch64-SHA256SUMS.txt');
+    expect(pkgbuild).toContain('sha256sum -c');
+    expect(pkgbuild).toContain('bsdtar -O -xf');
+    expect(pkgbuild).toContain("'data.tar.*'");
+    expect(pkgbuild).not.toContain('AppImage');
+    expect(installScript).toContain('update-desktop-database');
+    expect(installScript).toContain('update-mime-database');
+    expect(installScript).toContain('gtk-update-icon-cache');
+    // pkgver 随 package.json 同步，check:version 拦截漂移。
+    expect(syncVersion).toContain("join(rootDir, 'packaging', 'arch', 'PKGBUILD')");
+    expect(syncVersion).toContain('pkgver=');
+    // 两个文件随 release 发布，Arch 用户按版本下载即可。
+    expect(releaseScript).toContain("join(rootDir, 'packaging', 'arch', name)");
+    expect(releaseScript).toContain("'PKGBUILD'");
+    expect(releaseScript).toContain("'weixin-reader.install'");
+  });
+
   it('uses the WebView2 download bootstrapper and defers latest.json to manual publish', async () => {
     const [config, releaseScript] = await Promise.all([
       readJson<{

@@ -510,7 +510,7 @@ function releaseBody(version: string, x64Authenticode = 'NotSigned', arm64Authen
   }
   lines.push(
     '',
-    '> Linux 提供 x86_64 与 ARM64 的 `.deb`（Debian/Ubuntu 系），SHA-256 见同名 SHA256SUMS 文件。',
+    '> Linux 提供 x86_64 与 ARM64 的 `.deb`（Debian/Ubuntu 系），SHA-256 见同名 SHA256SUMS 文件；Arch 系下载同一 release 附带的 `PKGBUILD` 与 `weixin-reader.install` 后执行 `makepkg -si` 即可。',
     '> Linux 不接自动更新（更新清单不含 Linux 平台），请下载新安装包手动升级，用户数据保留。',
   );
   return lines.join('\n');
@@ -603,6 +603,10 @@ async function runUpload(): Promise<void> {
   await deleteAssetIfPresent(release, 'latest.json');
   const uploadNames = ['release-metadata.json', ...macAssetNames(metadata)];
   for (const name of uploadNames) await uploadAsset(release, join(releaseDir, name));
+  // Arch 用户按版本下载 PKGBUILD，免克隆仓库，也不会撞上 main 上 pkgver 超前于最新 release。
+  for (const name of ['PKGBUILD', 'weixin-reader.install']) {
+    await uploadAsset(release, join(rootDir, 'packaging', 'arch', name));
+  }
 
   const dispatchedAt = Date.now();
   await githubRequest(`/actions/workflows/${workflowFile}/dispatches`, {
@@ -885,6 +889,8 @@ async function runPublish(): Promise<void> {
     linuxArm64.debAsset,
     linuxArm64.checksumAsset,
     'linux-aarch64-release-info.json',
+    'PKGBUILD',
+    'weixin-reader.install',
     'latest.json',
   ]) {
     requireAsset(release, name);

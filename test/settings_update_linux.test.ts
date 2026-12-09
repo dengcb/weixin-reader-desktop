@@ -81,7 +81,7 @@ describe('Linux manual update prompt', () => {
     expect(document.getElementById('confirmOverlay')!.classList.contains('show')).toBe(true);
     expect((document.getElementById('updateBtn') as HTMLButtonElement).disabled).toBe(true);
     expect(document.getElementById('confirmTitle')!.textContent).toBe('手动更新');
-    expect(document.getElementById('confirmMessage')!.textContent).toBe('请下载新版 .deb 手动安装。');
+    expect(document.getElementById('confirmMessage')!.textContent).toBe('请下载新版 deb 或 PKGBUILD 手动安装。');
     expect(document.getElementById('updateStatus')!.textContent).toBe('请手动下载更新');
 
     (document.getElementById('confirmOk') as HTMLButtonElement).click();

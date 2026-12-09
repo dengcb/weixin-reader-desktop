@@ -250,7 +250,7 @@ GitHub 版首次启动预装微信读书。商店版可前往「设置 → 内�
 
 ### 🐧 Linux
 
-正式 release 通过 GitHub Actions 在 Ubuntu 24.04 原生构建 `.deb`（Debian/Ubuntu 系，x86_64 与 ARM64 双架构）并随 draft 发布（无自动更新：应用内「检查更新」会提示手动下载并打开 Releases 最新页）。仅提供 deb，不打包 AppImage/RPM/Flatpak。Linux 适配与验证范围见 [Linux 使用与验收指南](docs/LINUX.md)。自行构建时首次启动与 GitHub 桌面版一样预装微信读书：
+正式 release 通过 GitHub Actions 在 Ubuntu 24.04 原生构建 `.deb`（Debian/Ubuntu 系，x86_64 与 ARM64 双架构）并随 draft 发布（无自动更新：应用内「检查更新」会提示手动下载并打开 Releases 最新页）。仅提供 deb，不打包 AppImage/RPM/Flatpak；Arch 系下载每个 release 附带的 `PKGBUILD` 与 `weixin-reader.install` 后执行 `makepkg -si`（重打包同一份官方 deb，已按官方 SHA256SUMS 校验，步骤见 [Linux 使用与验收指南](docs/LINUX.md)）。自行构建时首次启动与 GitHub 桌面版一样预装微信读书：
 
 ```bash
 sudo apt-get update

@@ -9,12 +9,14 @@ const tauriConfigPath = join(rootDir, 'src-tauri', 'tauri.conf.json');
 const cargoTomlPath = join(rootDir, 'src-tauri', 'Cargo.toml');
 const cargoLockPath = join(rootDir, 'src-tauri', 'Cargo.lock');
 const readmePath = join(rootDir, 'README.md');
+const pkgbuildPath = join(rootDir, 'packaging', 'arch', 'PKGBUILD');
 
 const cargoVersionRegex = /^(version\s*=\s*")([0-9]+\.[0-9]+\.[0-9]+)(")/m;
 // 工作区行尾可能是 CRLF（core.autocrlf 展开，仓库内是 LF），
 // \n 字面量在 CRLF 工作区会永远失配导致 check:version 误报
 const lockPackageRegex = /(\[\[package\]\]\r?\nname = "weixin-reader"\r?\nversion = ")([^"]+)(")/;
 const readmeVersionRegex = /(img\.shields\.io\/badge\/release-v)([0-9]+\.[0-9]+\.[0-9]+)(-)/;
+const pkgbuildVersionRegex = /^(pkgver=)([0-9]+\.[0-9]+\.[0-9]+)(\r?)$/m;
 
 interface VersionTarget {
   name: string;
@@ -40,6 +42,7 @@ try {
   const cargoToml = readFileSync(cargoTomlPath, 'utf8');
   const cargoLock = readFileSync(cargoLockPath, 'utf8');
   const readme = readFileSync(readmePath, 'utf8');
+  const pkgbuild = readFileSync(pkgbuildPath, 'utf8');
 
   const targets: VersionTarget[] = [
     {
@@ -72,6 +75,19 @@ try {
       write: () => {
         const updated = replaceRequired(readme, readmeVersionRegex, `$1${version}$3`, 'README.md');
         writeFileSync(readmePath, updated);
+      },
+    },
+    {
+      name: 'packaging/arch/PKGBUILD',
+      current: pkgbuild.match(pkgbuildVersionRegex)?.[2],
+      write: () => {
+        const updated = replaceRequired(
+          pkgbuild,
+          pkgbuildVersionRegex,
+          `$1${version}$3`,
+          'packaging/arch/PKGBUILD',
+        );
+        writeFileSync(pkgbuildPath, updated);
       },
     },
   ];

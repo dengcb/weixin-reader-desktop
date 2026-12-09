@@ -1,0 +1,43 @@
+# Maintainer: dengcb <https://github.com/dengcb>
+# 艾特阅读（atreader）Arch 打包：重打包官方 release 的 .deb，不从源码构建。
+# pkgver 由 `bun run sync-version` 随 package.json 同步。
+pkgname=weixin-reader
+pkgver=2.3.1
+pkgrel=1
+pkgdesc="艾特阅读桌面阅读器：微信读书等在线书城与本地电子书阅读"
+arch=('x86_64' 'aarch64')
+url="https://github.com/dengcb/weixin-reader-desktop"
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3')
+optdepends=(
+  'xdg-utils: 用默认浏览器打开外部链接'
+  'desktop-file-utils: 安装后刷新桌面数据库'
+  'shared-mime-info: 安装后刷新 .atrd 文件关联'
+)
+options=('!strip' '!debug')
+install=weixin-reader.install
+
+_base="https://github.com/dengcb/weixin-reader-desktop/releases/download/v${pkgver}"
+
+source_x86_64=(
+  "${_base}/weixin-reader-${pkgver}-linux-x86_64.deb"
+  "${_base}/weixin-reader-${pkgver}-linux-x86_64-SHA256SUMS.txt"
+)
+source_aarch64=(
+  "${_base}/weixin-reader-${pkgver}-linux-aarch64.deb"
+  "${_base}/weixin-reader-${pkgver}-linux-aarch64-SHA256SUMS.txt"
+)
+# 哈希随 release 一起发布，prepare() 用官方 SHA256SUMS 核对；
+# 提交 AUR 时把两处 SKIP 换成实际哈希。
+sha256sums_x86_64=('SKIP' 'SKIP')
+sha256sums_aarch64=('SKIP' 'SKIP')
+
+prepare() {
+  cd "${srcdir}"
+  sha256sum -c "weixin-reader-${pkgver}-linux-${CARCH}-SHA256SUMS.txt"
+}
+
+package() {
+  bsdtar -O -xf "${srcdir}/weixin-reader-${pkgver}-linux-${CARCH}.deb" 'data.tar.*' \
+    | bsdtar -x -C "${pkgdir}"
+}
