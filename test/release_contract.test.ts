@@ -88,6 +88,9 @@ describe('CI and release contracts', () => {
     expect(workflow).not.toContain('releases/tags/${RELEASE_TAG}');
     expect(workflow).toContain('gh release upload');
     expect(workflow).not.toContain('latest.json');
+    // 签名后重写 SHA256SUMS：-NoNewline 必须跟在具名 -LiteralPath/-Value 后面。
+    expect(workflow.match(/Set-Content -LiteralPath \$sumsPath -Value/g)).toHaveLength(2);
+    expect(workflow).not.toContain('-NoNewline $sumsPath');
     expect(workflow).not.toContain('draft: false');
     expect(workflow).not.toContain('--bundles msi');
     expect(staging).toContain('30 * 1024 * 1024');

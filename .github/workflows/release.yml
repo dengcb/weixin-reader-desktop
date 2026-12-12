@@ -200,8 +200,9 @@ jobs:
           $info.authenticodeStatus = $authenticode
           $info | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8NoBOM $infoPath
           # SignPath 改写了 exe，校验文件必须跟着签名后的字节，否则 R2 镜像会拒绝。
+          # -NoNewline 是 FileSystem 动态开关：写在位置参数前会把路径吞掉，内容被当成文件名。
           $sumsPath = Join-Path (Split-Path $infoPath) $info.checksumAsset
-          Set-Content -Encoding utf8NoBOM -NoNewline $sumsPath "$hash  $($info.installerAsset)`n"
+          Set-Content -LiteralPath $sumsPath -Value "$hash  $($info.installerAsset)`n" -Encoding utf8NoBOM -NoNewline
           Write-Host "Authenticode: $authenticode"
           Write-Host "SHA256: $hash"
 
@@ -347,8 +348,9 @@ jobs:
           $info.authenticodeStatus = $authenticode
           $info | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8NoBOM $infoPath
           # SignPath 改写了 exe，校验文件必须跟着签名后的字节，否则 R2 镜像会拒绝。
+          # -NoNewline 是 FileSystem 动态开关：写在位置参数前会把路径吞掉，内容被当成文件名。
           $sumsPath = Join-Path (Split-Path $infoPath) $info.checksumAsset
-          Set-Content -Encoding utf8NoBOM -NoNewline $sumsPath "$hash  $($info.installerAsset)`n"
+          Set-Content -LiteralPath $sumsPath -Value "$hash  $($info.installerAsset)`n" -Encoding utf8NoBOM -NoNewline
           Write-Host "Authenticode: $authenticode"
           Write-Host "SHA256: $hash"
 
