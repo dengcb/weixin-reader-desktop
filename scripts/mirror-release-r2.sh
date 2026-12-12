@@ -23,6 +23,8 @@ allowed_asset() {
   [[ "$1" =~ ^weixin-reader-[A-Za-z0-9._-]+$ ]] && return 0
   [[ "$1" == "release-metadata.json" ]] && return 0
   [[ "$1" =~ ^(windows|linux)-[A-Za-z0-9_-]+-release-info\.json$ ]] && return 0
+  # Arch 用户随 release 下载这两个文件；weixin-reader.install 没有连字符，进不了上面的正则。
+  [[ "$1" == "PKGBUILD" || "$1" == "weixin-reader.install" ]] && return 0
   return 1
 }
 

@@ -207,6 +207,7 @@ describe('CI and release contracts', () => {
     ]);
     expect(mirrorScript).toContain('reader/$RELEASE_TAG/');
     expect(mirrorScript).toContain('reader/latest.json');
+    expect(mirrorScript).toContain('[[ "$1" == "PKGBUILD" || "$1" == "weixin-reader.install" ]]');
     expect(mirrorScript).toContain('https://github.com/${GITHUB_REPOSITORY}/releases/download/');
     expect(mirrorWorkflow).toContain('secrets.R2_ACCESS_KEY_ID');
     expect(mirrorWorkflow).toContain('secrets.R2_SECRET_ACCESS_KEY');
