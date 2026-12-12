@@ -508,6 +508,7 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             plugin_installer::handle_external_arguments(app, &args, std::path::Path::new(&cwd));
             local_books::handle_external_arguments(app, &args, std::path::Path::new(&cwd));
+            commands::restore_main_window(app);
         }));
     }
 
@@ -1154,6 +1155,11 @@ pub fn run() {
                 tauri::RunEvent::Opened { urls } => {
                     plugin_installer::handle_opened_urls(app_handle, &urls);
                     local_books::handle_opened_urls(app_handle, &urls);
+                }
+                // macOS 点 Dock 图标不会启动新进程，走 Reopen；摸鱼隐藏后同样要唤回。
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen { .. } => {
+                    commands::restore_main_window(app_handle);
                 }
                 _ => {}
             }

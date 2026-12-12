@@ -713,4 +713,22 @@ describe('Tauri application contracts', () => {
     expect(lib).toContain('boot_snapshot::refresh_main_boot_snapshot');
     expect(settings).toContain('crate::boot_snapshot::refresh_main_boot_snapshot');
   });
+
+  it('brings the hidden main window back when the app is launched again', async () => {
+    const [lib, commands] = await Promise.all([
+      readText('src-tauri/src/lib.rs'),
+      readText('src-tauri/src/commands.rs'),
+    ]);
+
+    // 再次启动（图标/终端/文件关联）与 macOS Dock 重开都必须唤回主窗口：
+    // 摸鱼 hide() 后窗口收不到键盘事件，Wayland 下全局热键又常注册失败（issue #34）。
+    expect(commands).toContain('pub fn restore_main_window');
+    expect(commands).toContain('STEALTH_ACTIVE.swap(false');
+    expect(commands).toContain('win.unminimize()');
+    expect(commands).toContain('win.show()');
+    expect(commands).toContain('win.set_focus()');
+    expect(commands).toContain('win.set_skip_taskbar(false)');
+    expect(lib).toContain('commands::restore_main_window(app);');
+    expect(lib).toContain('tauri::RunEvent::Reopen');
+  });
 });

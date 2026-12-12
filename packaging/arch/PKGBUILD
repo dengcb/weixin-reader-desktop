@@ -2,7 +2,7 @@
 # 艾特阅读（atreader）Arch 打包：重打包官方 release 的 .deb，不从源码构建。
 # pkgver 由 `bun run sync-version` 随 package.json 同步。
 pkgname=weixin-reader
-pkgver=2.3.1
+pkgver=2.3.2
 pkgrel=1
 pkgdesc="艾特阅读桌面阅读器：微信读书等在线书城与本地电子书阅读"
 arch=('x86_64' 'aarch64')

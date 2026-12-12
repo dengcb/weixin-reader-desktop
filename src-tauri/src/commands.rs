@@ -206,6 +206,24 @@ pub fn toggle_stealth<R: Runtime>(app: AppHandle<R>) {
     }
 }
 
+/// 再次启动应用（图标 / 终端 / 文件关联）时把主窗口唤回前台。
+/// 摸鱼键 hide() 后窗口收不到键盘事件，Wayland 下全局热键又常注册失败，
+/// 再次启动是唯一可靠的唤出路径（issue #34）。
+pub fn restore_main_window<R: Runtime>(app: &AppHandle<R>) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let was_hidden = STEALTH_ACTIVE.swap(false, Ordering::SeqCst);
+    #[cfg(target_os = "windows")]
+    let _ = win.set_skip_taskbar(false);
+    let _ = win.unminimize();
+    let _ = win.show();
+    let _ = win.set_focus();
+    if was_hidden {
+        log::info!(target: "stealth", "再次启动唤出摸鱼隐藏的主窗口");
+    }
+}
+
 /// 遥控器电源键长按：退出应用。app.exit 会走 RunEvent::Exit 清理路径
 /// （自动翻页状态复位等），与菜单「退出艾特阅读」行为一致。
 #[tauri::command]
@@ -1643,6 +1661,14 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    /// 再次启动唤回主窗口：没有主窗口时必须是安全空操作，不改摸鱼状态。
+    #[test]
+    fn restore_main_window_is_a_noop_without_a_main_window() {
+        let app = tauri::test::mock_app();
+        restore_main_window(app.handle());
+        assert!(!is_stealth_active());
+    }
 
     /// 沉浸有效态完全由壳层按「URL + 设置」算出，页面不参与、也无从覆盖。
     #[test]
