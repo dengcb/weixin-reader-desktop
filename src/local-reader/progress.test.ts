@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { computeBookFraction, computeChapterPageProgress } from './progress';
+import { computeBookFraction, computeChapterPageProgress, locateBookFraction } from './progress';
 
 describe('书级进度按篇幅加权', () => {
   it('等篇幅时与章节计数法一致', () => {
@@ -54,5 +54,18 @@ describe('章节内页码计数对齐 foliate 分页器首尾缓冲', () => {
     expect(computeChapterPageProgress(undefined, undefined, 0.25, 0)).toEqual({ currentPage: 1, totalPages: 4 });
     expect(computeChapterPageProgress(undefined, undefined, 0.25, 0.5)).toEqual({ currentPage: 3, totalPages: 4 });
     expect(computeChapterPageProgress(1, 5, 0, 0)).toEqual({ currentPage: 1, totalPages: 1 });
+  });
+});
+
+describe('按全书进度反查位置', () => {
+  it('与 computeBookFraction 互逆，且不越界', () => {
+    const sections = [{ size: 10 }, { size: 30 }, { size: 60 }];
+    for (const [index, fraction] of [[0, 0.5], [1, 0.25], [2, 0.9]] as const) {
+      const located = locateBookFraction(sections, computeBookFraction(sections, index, fraction));
+      expect(located.index).toBe(index);
+      expect(located.fraction).toBeCloseTo(fraction);
+    }
+    expect(locateBookFraction(sections, 1)).toEqual({ index: 2, fraction: 1 });
+    expect(locateBookFraction([], 0.5)).toEqual({ index: 0, fraction: 0 });
   });
 });
