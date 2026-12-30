@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::menu::MenuItem;
 use tauri::{AppHandle, Manager, Runtime};
-use tauri_plugin_updater::UpdaterExt;
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 const INITIAL_CHECK_DELAY: Duration = Duration::from_secs(10);
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -74,7 +74,7 @@ fn cdn_download_url(
     Ok(format!("{UPDATE_CDN}/v{version}/{name}"))
 }
 
-fn prepare_cdn_update(update: &mut tauri_plugin_updater::Update) -> Result<(), String> {
+fn prepare_cdn_update(update: &mut Update) -> Result<(), String> {
     let platform = host_updater_platform();
     let mirror = cdn_download_url(&update.raw_json, &update.version, &platform)?;
     let name = updater_asset_name(&update.version, &platform).ok_or("不支持的更新平台")?;
@@ -91,9 +91,64 @@ pub struct MenuState<R: Runtime> {
     pub check_update_item: Mutex<Option<MenuItem<R>>>,
 }
 
+/// Windows 的安装程序一启动，更新插件就会结束当前进程。静默更新在该平台只下载，
+/// 等用户点「重启并安装」再运行安装程序，否则会在阅读途中关掉应用。
+const INSTALL_EXITS_APP: bool = cfg!(target_os = "windows");
+
+struct PendingInstall {
+    update: Update,
+    bytes: Vec<u8>,
+}
+
 // State to track if update is downloaded
+#[derive(Default)]
 pub struct UpdateState {
     pub downloaded: Mutex<bool>,
+    /// 已下载、待用户确认后安装的更新包（仅安装会结束进程的平台使用）
+    pending: Mutex<Option<PendingInstall>>,
+}
+
+fn idle_update_text(downloaded: bool) -> &'static str {
+    if downloaded {
+        "重启并安装"
+    } else {
+        "检查更新..."
+    }
+}
+
+fn set_update_item<R: Runtime>(app: &AppHandle<R>, text: &str, enabled: bool) {
+    if let Some(menu_state) = app.try_state::<MenuState<R>>() {
+        if let Ok(guard) = menu_state.check_update_item.lock() {
+            if let Some(item) = guard.as_ref() {
+                let _ = item.set_text(text);
+                let _ = item.set_enabled(enabled);
+            }
+        }
+    }
+}
+
+/// 恢复菜单空闲态。已有更新待安装时点击会重启应用，文案必须与之一致。
+fn restore_update_item<R: Runtime>(app: &AppHandle<R>) {
+    set_update_item(
+        app,
+        idle_update_text(is_update_downloaded(app.clone())),
+        true,
+    );
+}
+
+/// 静默获取更新：能在后台安装的平台直接装好，其余平台只下载并留待用户确认。
+async fn fetch_silent_update<R: Runtime>(
+    app: &AppHandle<R>,
+    update: Update,
+) -> tauri_plugin_updater::Result<()> {
+    if !INSTALL_EXITS_APP {
+        return update.download_and_install(|_, _| {}, || {}).await;
+    }
+    let bytes = update.download(|_, _| {}, || {}).await?;
+    if let Some(state) = app.try_state::<UpdateState>() {
+        *state.pending.lock().unwrap() = Some(PendingInstall { update, bytes });
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Clone)]
@@ -114,9 +169,7 @@ pub(crate) fn github_channel<R: Runtime>(app: &AppHandle<R>) -> bool {
 }
 
 pub fn init<R: Runtime>(app: &AppHandle<R>) {
-    app.manage(UpdateState {
-        downloaded: Mutex::new(false),
-    });
+    app.manage(UpdateState::default());
 
     if !github_channel(app) {
         return;
@@ -165,65 +218,22 @@ async fn check_silent<R: Runtime>(app: &AppHandle<R>) {
                     log::warn!(target: "update", "拒绝非官方更新地址: {error}");
                     return;
                 }
-                // Disable menu item during download
-                if let Some(menu_state) = app.try_state::<MenuState<R>>() {
-                    if let Ok(guard) = menu_state.check_update_item.lock() {
-                        if let Some(item) = guard.as_ref() {
-                            let _ = item.set_enabled(false);
-                            let _ = item.set_text("正在下载更新...");
-                        }
-                    }
-                }
-                // Found update, download it with timeout
-                let download_result = tokio::time::timeout(
-                    SILENT_DOWNLOAD_TIMEOUT,
-                    update.download_and_install(|_, _| {}, || {}),
-                )
-                .await;
+                set_update_item(app, "正在下载更新...", false);
+                let download_result =
+                    tokio::time::timeout(SILENT_DOWNLOAD_TIMEOUT, fetch_silent_update(app, update))
+                        .await;
 
                 match download_result {
                     Ok(Ok(())) => {
-                        log::info!(target: "update", "Auto-update downloaded and installed (pending restart)");
-                        // Mark as downloaded
+                        log::info!(target: "update", "Auto-update ready (pending restart)");
                         if let Some(state) = app.try_state::<UpdateState>() {
                             *state.downloaded.lock().unwrap() = true;
                         }
-                        // Update Menu Text and re-enable
-                        if let Some(menu_state) = app.try_state::<MenuState<R>>() {
-                            if let Ok(guard) = menu_state.check_update_item.lock() {
-                                if let Some(item) = guard.as_ref() {
-                                    let _ = item.set_text("重启并安装");
-                                    let _ = item.set_enabled(true);
-                                    log::info!(target: "update", "Menu updated to '重启并安装' and enabled");
-                                }
-                            }
-                        }
                     }
-                    Ok(Err(e)) => {
-                        log::warn!(target: "update", "Auto-update failed: {}", e);
-                        // Re-enable menu on error
-                        if let Some(menu_state) = app.try_state::<MenuState<R>>() {
-                            if let Ok(guard) = menu_state.check_update_item.lock() {
-                                if let Some(item) = guard.as_ref() {
-                                    let _ = item.set_text("检查更新...");
-                                    let _ = item.set_enabled(true);
-                                }
-                            }
-                        }
-                    }
-                    Err(_) => {
-                        log::warn!(target: "update", "Auto-update download timed out");
-                        // Re-enable menu on timeout
-                        if let Some(menu_state) = app.try_state::<MenuState<R>>() {
-                            if let Ok(guard) = menu_state.check_update_item.lock() {
-                                if let Some(item) = guard.as_ref() {
-                                    let _ = item.set_text("检查更新...");
-                                    let _ = item.set_enabled(true);
-                                }
-                            }
-                        }
-                    }
+                    Ok(Err(e)) => log::warn!(target: "update", "Auto-update failed: {}", e),
+                    Err(_) => log::warn!(target: "update", "Auto-update download timed out"),
                 }
+                restore_update_item(app);
             }
             Ok(Ok(None)) => {}
             Ok(Err(e)) => log::warn!(target: "update", "Failed to check update: {}", e),
@@ -238,81 +248,32 @@ pub async fn check_update_manual<R: Runtime>(app: AppHandle<R>) -> Result<Update
     if !github_channel(&app) {
         return Err("请在 Microsoft Store 中检查应用更新".into());
     }
-    // Disable menu during check
-    if let Some(menu_state) = app.try_state::<MenuState<R>>() {
-        if let Ok(guard) = menu_state.check_update_item.lock() {
-            if let Some(item) = guard.as_ref() {
-                let _ = item.set_enabled(false);
-                let _ = item.set_text("正在检测更新...");
-            }
-        }
-    }
-
+    // 先构建再禁用菜单：构建失败提前返回时，菜单不能停在「正在检测更新...」
     let updater = app.updater_builder().build().map_err(|e| e.to_string())?;
+    set_update_item(&app, "正在检测更新...", false);
 
     // Add 15 second timeout for manual check
     let check_result = tokio::time::timeout(MANUAL_CHECK_TIMEOUT, updater.check()).await;
+    restore_update_item(&app);
 
     match check_result {
         Ok(Ok(Some(update))) => {
-            // Update Menu Text to indicate update is available
-            if let Some(menu_state) = app.try_state::<MenuState<R>>() {
-                if let Ok(guard) = menu_state.check_update_item.lock() {
-                    if let Some(item) = guard.as_ref() {
-                        let _ = item.set_text("发现新版本");
-                        let _ = item.set_enabled(true);
-                    }
-                }
+            if !is_update_downloaded(app.clone()) {
+                set_update_item(&app, "发现新版本", true);
             }
-
             Ok(UpdateInfo {
                 has_update: true,
                 version: update.version,
                 body: update.body.unwrap_or_default(),
             })
         }
-        Ok(Ok(None)) => {
-            // Re-enable menu when no update
-            if let Some(menu_state) = app.try_state::<MenuState<R>>() {
-                if let Ok(guard) = menu_state.check_update_item.lock() {
-                    if let Some(item) = guard.as_ref() {
-                        let _ = item.set_text("检查更新...");
-                        let _ = item.set_enabled(true);
-                    }
-                }
-            }
-            // Get current version
-            let version = app.package_info().version.to_string();
-            Ok(UpdateInfo {
-                has_update: false,
-                version,
-                body: String::new(),
-            })
-        }
-        Ok(Err(e)) => {
-            // Re-enable menu on error
-            if let Some(menu_state) = app.try_state::<MenuState<R>>() {
-                if let Ok(guard) = menu_state.check_update_item.lock() {
-                    if let Some(item) = guard.as_ref() {
-                        let _ = item.set_text("检查更新...");
-                        let _ = item.set_enabled(true);
-                    }
-                }
-            }
-            Err(e.to_string())
-        }
-        Err(_) => {
-            // Re-enable menu on timeout
-            if let Some(menu_state) = app.try_state::<MenuState<R>>() {
-                if let Ok(guard) = menu_state.check_update_item.lock() {
-                    if let Some(item) = guard.as_ref() {
-                        let _ = item.set_text("检查更新...");
-                        let _ = item.set_enabled(true);
-                    }
-                }
-            }
-            Err("连接超时，请检查网络连接".to_string())
-        }
+        Ok(Ok(None)) => Ok(UpdateInfo {
+            has_update: false,
+            version: app.package_info().version.to_string(),
+            body: String::new(),
+        }),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("连接超时，请检查网络连接".to_string()),
     }
 }
 
@@ -322,40 +283,28 @@ pub async fn install_update_now<R: Runtime>(app: AppHandle<R>) -> Result<(), Str
     if !github_channel(&app) {
         return Err("请通过 Microsoft Store 更新应用".into());
     }
-    // Check if update is already downloaded
-    if let Some(state) = app.try_state::<UpdateState>() {
-        if *state.downloaded.lock().unwrap() {
-            // Already downloaded, just restart
-            app.restart();
-        } else {
-            // Not downloaded yet, download and install
-            let updater = app.updater_builder().build().map_err(|e| e.to_string())?;
-
-            if let Some(mut update) = updater.check().await.map_err(|e| e.to_string())? {
-                prepare_cdn_update(&mut update)?;
-                update
-                    .download_and_install(|_, _| {}, || {})
-                    .await
+    if is_update_downloaded(app.clone()) {
+        if let Some(state) = app.try_state::<UpdateState>() {
+            let pending = state.pending.lock().map_err(|e| e.to_string())?;
+            if let Some(pending) = pending.as_ref() {
+                // Windows：成功时安装程序接管，进程在此结束
+                pending
+                    .update
+                    .install(&pending.bytes)
                     .map_err(|e| e.to_string())?;
-
-                // Restart app
-                app.restart();
             }
         }
-    } else {
-        // No state found, proceed with download
-        let updater = app.updater_builder().build().map_err(|e| e.to_string())?;
+        app.restart();
+    }
 
-        if let Some(mut update) = updater.check().await.map_err(|e| e.to_string())? {
-            prepare_cdn_update(&mut update)?;
-            update
-                .download_and_install(|_, _| {}, || {})
-                .await
-                .map_err(|e| e.to_string())?;
-
-            // Restart app
-            app.restart();
-        }
+    let updater = app.updater_builder().build().map_err(|e| e.to_string())?;
+    if let Some(mut update) = updater.check().await.map_err(|e| e.to_string())? {
+        prepare_cdn_update(&mut update)?;
+        update
+            .download_and_install(|_, _| {}, || {})
+            .await
+            .map_err(|e| e.to_string())?;
+        app.restart();
     }
 
     Ok(())
@@ -479,13 +428,22 @@ mod tests {
     }
 
     #[test]
+    fn silent_updates_never_run_an_installer_that_exits_the_app() {
+        assert_eq!(INSTALL_EXITS_APP, cfg!(target_os = "windows"));
+    }
+
+    #[test]
+    fn idle_menu_text_matches_what_a_click_will_do() {
+        assert_eq!(idle_update_text(false), "检查更新...");
+        assert_eq!(idle_update_text(true), "重启并安装");
+    }
+
+    #[test]
     fn downloaded_state_is_shared_through_tauri_managed_state() {
         let app = tauri::test::mock_app();
         assert!(!is_update_downloaded(app.handle().clone()));
 
-        app.manage(UpdateState {
-            downloaded: Mutex::new(false),
-        });
+        app.manage(UpdateState::default());
         assert!(!is_update_downloaded(app.handle().clone()));
         *app.state::<UpdateState>().downloaded.lock().unwrap() = true;
         assert!(is_update_downloaded(app.handle().clone()));
