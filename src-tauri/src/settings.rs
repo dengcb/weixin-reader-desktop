@@ -428,12 +428,12 @@ mod tests {
             crate::shortcut_catalog::effective_token(&untouched, "stealth"),
             "Backquote"
         );
-        patch.global = Some(json!({ "shortcutKeys": { "stealth": "Escape" } }));
+        patch.global = Some(json!({ "shortcutKeys": { "stealth": "F9" } }));
         let outcome = SettingsRepository::patch_path(&path, 0, &patch).unwrap();
         let PatchOutcome::Applied { settings } = outcome else {
             panic!("expected applied");
         };
-        assert_eq!(settings["global"]["shortcutKeys"]["stealth"], "Escape");
+        assert_eq!(settings["global"]["shortcutKeys"]["stealth"], "F9");
         cleanup(&path);
     }
 
@@ -441,7 +441,7 @@ mod tests {
     fn shortcut_reset_null_restores_defaults() {
         let path = temporary_settings_path("shortcut-reset");
         let mut patch = SettingsPatch::default();
-        patch.global = Some(json!({ "shortcutKeys": { "stealth": "Escape" } }));
+        patch.global = Some(json!({ "shortcutKeys": { "stealth": "F9" } }));
         SettingsRepository::patch_path(&path, 0, &patch).unwrap();
         patch.global = Some(json!({ "shortcutKeys": Value::Null }));
         let outcome = SettingsRepository::patch_path(&path, 1, &patch).unwrap();
