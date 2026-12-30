@@ -139,6 +139,37 @@ describe('SettingsStore', () => {
     expect(store.getGlobal().hideCursor).toBe(false);
   });
 
+  const pushFromAnotherWindow = (version: number): void => {
+    const payload = {
+      ...createDocument(),
+      _version: version,
+      global: { ...createDocument().global, lastSiteId: 'other-window' },
+    } as AppSettings;
+    listeners.forEach(listener => listener({ payload }));
+  };
+
+  it('keeps a newer document from another window when the pending write fails', async () => {
+    failWrite = true;
+    const pending = store.updateGlobal({ hideCursor: true });
+    await Promise.resolve();
+    pushFromAnotherWindow(5);
+    await expect(pending).rejects.toThrow('disk full');
+    expect(store.get()._version).toBe(5);
+    expect(store.getGlobal().lastSiteId).toBe('other-window');
+  });
+
+  it('does not let a late write response replace a newer document', async () => {
+    const original = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = (async (command: string, args?: Record<string, any>) => {
+      const result = await original(command, args);
+      if (command === 'patch_settings') pushFromAnotherWindow(5);
+      return result;
+    }) as typeof original;
+    await store.updateGlobal({ hideCursor: true });
+    expect(store.get()._version).toBe(5);
+    expect(store.getGlobal().lastSiteId).toBe('other-window');
+  });
+
   it('stores plugin custom fields separately from site display settings', async () => {
     await store.updatePluginConfig('fanqie', { custom: 42 });
     await store.updateSite('fanqie', { readerWide: true });

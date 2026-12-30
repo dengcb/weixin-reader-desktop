@@ -76,6 +76,37 @@ describe('attachKeyboardToSameOriginIframes', () => {
     expect(fired).toBe(1);
   });
 
+  it('iframe 每次重新加载后都接入新文档，并释放旧文档', () => {
+    const iframe = makeIframe();
+    stubIframeDocument(iframe);
+    let fired = 0;
+    detachers.push(attachKeyboardToSameOriginIframes(() => { fired += 1; }));
+
+    let previous: Document | null = null;
+    for (let load = 1; load <= 3; load++) {
+      const doc = stubIframeDocument(iframe);
+      iframe.dispatchEvent(new Event('load'));
+      doc.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      expect(fired).toBe(load);
+      previous?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      expect(fired).toBe(load);
+      previous = doc;
+    }
+  });
+
+  it('清理后迟到的 load 不会重新挂载', () => {
+    const iframe = makeIframe();
+    stubIframeDocument(iframe);
+    let fired = 0;
+    const detach = attachKeyboardToSameOriginIframes(() => { fired += 1; });
+    detach();
+
+    const doc = stubIframeDocument(iframe);
+    iframe.dispatchEvent(new Event('load'));
+    doc.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(fired).toBe(0);
+  });
+
   it('清理后 iframe 文档不再触发', () => {
     const iframe = makeIframe();
     const doc = stubIframeDocument(iframe);
@@ -217,5 +248,42 @@ describe('registerSameOriginPointerDocument（封闭 Shadow DOM 章节 iframe）
 
     stop();
     expect(detached).toContain(normalDoc);
+  });
+});
+
+describe('mousemove 顶层坐标换算', () => {
+  const cleanups: Array<() => void> = [];
+  afterEach(() => cleanups.splice(0).forEach(fn => fn()));
+
+  const addFrame = (owner: Document, top: number, parentView: unknown): Document => {
+    const iframe = owner.createElement('iframe');
+    iframe.getBoundingClientRect = () => ({ top }) as DOMRect;
+    const doc = stubIframeDocument(iframe);
+    Object.defineProperty(doc, 'defaultView', {
+      configurable: true,
+      value: { frameElement: iframe, parent: parentView },
+    });
+    owner.body.append(iframe);
+    cleanups.push(() => iframe.remove());
+    return doc;
+  };
+
+  const topYOf = (doc: Document, clientY: number): number => {
+    let topY = NaN;
+    cleanups.push(attachEventToSameOriginIframes('mousemove', ((event: any) => {
+      topY = event.__atreaderTopClientY;
+    }) as (event: never) => void));
+    doc.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientY }));
+    return topY;
+  };
+
+  it('一层 iframe 加上自身在顶层视口的偏移', () => {
+    expect(topYOf(addFrame(document, 120, window), 1)).toBe(121);
+  });
+
+  it('多层 iframe 逐层累加偏移', () => {
+    const outer = addFrame(document, 100, window);
+    const inner = addFrame(outer, 30, outer.defaultView);
+    expect(topYOf(inner, 1)).toBe(131);
   });
 });

@@ -305,7 +305,7 @@ export class RemoteManager {
           () => {
             if (!isReaderPage) return;
             const current = settingsStore.get();
-            settingsStore.update({ hideNavbar: !current.hideNavbar });
+            settingsStore.update({ hideNavbar: !current.hideNavbar }).catch(() => undefined);
           });
         return;
       // 电源键已升格至 Rust 壳层 remote_actions 统一处理（短按摸鱼 / 长按 1 秒退出应用），
@@ -431,7 +431,7 @@ export class RemoteManager {
     // 目录没开时维持原语义：切换工具栏显隐。
     if (this.siteContext.currentRuntime?.closeToc?.() ?? closeReaderToc(this.siteContext.siteId)) return;
     const current = settingsStore.get();
-    settingsStore.update({ hideToolbar: !current.hideToolbar });
+    settingsStore.update({ hideToolbar: !current.hideToolbar }).catch(() => undefined);
   }
 
   destroy() {

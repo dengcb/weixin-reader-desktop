@@ -196,7 +196,7 @@ export class IPCManager extends BaseManager {
     // 记录当前活跃站点（即使在首页也记录，便于启动选站）
     const global = settingsStore.get().global;
     if (global?.lastSiteId !== siteId) {
-      settingsStore.updateGlobal({ lastSiteId: siteId });
+      settingsStore.updateGlobal({ lastSiteId: siteId }).catch(() => undefined);
       // 同步书店菜单对勾到当前站点
       invoke('set_active_bookstore', { siteId }).catch(() => {});
     }
@@ -207,12 +207,12 @@ export class IPCManager extends BaseManager {
       const url = window.location.href;
       const site = settingsStore.getSite(siteId);
       if (site.lastReaderUrl !== url) {
-        settingsStore.updateSite(siteId, { lastReaderUrl: url });
+        settingsStore.updateSite(siteId, { lastReaderUrl: url }).catch(() => undefined);
       }
     } else {
       const site = settingsStore.getSite(siteId);
       if (site.lastReaderUrl) {
-        settingsStore.updateSite(siteId, { lastReaderUrl: null });
+        settingsStore.updateSite(siteId, { lastReaderUrl: null }).catch(() => undefined);
       }
     }
   }

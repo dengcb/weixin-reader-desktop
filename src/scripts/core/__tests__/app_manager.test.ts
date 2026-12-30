@@ -68,6 +68,31 @@ describe('AppManager persistence lifecycle', () => {
     });
   });
 
+  it.each([
+    [true, 0],
+    [false, 1],
+  ])('honours background flipping (keepAwake=%p) when the page is hidden', async (keepAwake, writes) => {
+    settingsStore.get = () => settings({
+      autoFlip: { active: true, interval: 28, keepAwake },
+    });
+    const originalInit = settingsStore.init;
+    settingsStore.init = async () => undefined;
+    sessionStorage.setItem('wxrd_has_restored', 'true');
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    const manager = new AppManager();
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(settingsStore.update).toHaveBeenCalledTimes(writes);
+    } finally {
+      manager.destroy();
+      settingsStore.init = originalInit;
+      if (descriptor) Object.defineProperty(document, 'visibilityState', descriptor);
+      else delete (document as any).visibilityState;
+    }
+  });
+
   it('does not write when automatic flipping is already inactive', () => {
     const manager = bareManager({});
     (manager as any).clearAutoFlipOnExit();

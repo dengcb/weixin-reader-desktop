@@ -47,7 +47,7 @@ jobs:
           bun run check:ipc
           bun run check:plugins
           bun run build
-          git diff --exit-code -- src/scripts/inject.js
+          git diff --exit-code -- src/scripts/inject.js src/scripts/local_page_overlay.js src/scripts/local_reader.js src/scripts/local_reader_bootstrap.js
 
   rust-quality:
     name: Rust quality

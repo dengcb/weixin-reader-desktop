@@ -1663,7 +1663,7 @@ class LocalReader implements LocalReaderController {
           () => void invoke('simulate_menu_click', { action: 'zoom_reset' }).catch(() => {}),
           () => {
             const site = settingsStore.getSite('local');
-            void settingsStore.updateSite('local', { readerWide: !site.readerWide });
+            void settingsStore.updateSite('local', { readerWide: !site.readerWide }).catch(() => undefined);
           });
         return;
       case 'home':
@@ -1677,7 +1677,7 @@ class LocalReader implements LocalReaderController {
           () => {
             localReaderLog('system_action', { action: 'toggle-navbar' });
             const site = settingsStore.getSite('local');
-            void settingsStore.updateSite('local', { hideNavbar: !site.hideNavbar });
+            void settingsStore.updateSite('local', { hideNavbar: !site.hideNavbar }).catch(() => undefined);
           });
         return;
       case 'power':
@@ -1799,7 +1799,7 @@ class LocalReader implements LocalReaderController {
           case 'previous-chapter': void this.prevChapter(); break;
           case 'next-chapter': void this.nextChapter(); break;
           case 'toggle-fullscreen':
-            void invoke('simulate_menu_click', { action: 'toggle_fullscreen' });
+            void invoke('simulate_menu_click', { action: 'toggle_fullscreen' }).catch(() => undefined);
             break;
         }
         return;
@@ -1814,7 +1814,7 @@ class LocalReader implements LocalReaderController {
       if (isWindows && event.ctrlKey) {
         if (event.key.toLowerCase() === 'h') {
           event.preventDefault();
-          void invoke('toggle_menu_bar');
+          void invoke('toggle_menu_bar').catch(() => undefined);
           return;
         }
         const normalizedKey = event.key.toLowerCase();
@@ -1824,7 +1824,7 @@ class LocalReader implements LocalReaderController {
         if (action) {
           event.preventDefault();
           event.stopImmediatePropagation();
-          void invoke('simulate_menu_click', { action });
+          void invoke('simulate_menu_click', { action }).catch(() => undefined);
         }
       }
     };
