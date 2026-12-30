@@ -69,7 +69,7 @@ export class TurnerManager {
             // autoFlip 现在是全局配置
             settingsStore.updateGlobal({
               autoFlip: { ...currentSettings.autoFlip, active: false }
-            });
+            }).catch(() => undefined);
         }
       }
     }) as EventListener;

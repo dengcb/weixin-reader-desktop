@@ -63,7 +63,7 @@ export class AppRuntime {
       }
     }
 
-    this.createManagers(loader.isReaderPage());
+    this.createManagers();
     this.exposeDebugAPI();
     const pluginsUnlisten = await listen('plugins-updated', () => this.schedulePluginReload());
     if (this.destroyed) {
@@ -74,7 +74,7 @@ export class AppRuntime {
     this.performanceCleanup = this.reportLoadPerformance();
   }
 
-  private createManagers(isReader: boolean): void {
+  private createManagers(): void {
     const create = (name: string, factory: () => Disposable): void => {
       try {
         this.disposables.push(factory());
@@ -95,10 +95,8 @@ export class AppRuntime {
     // 沉浸标题栏：全局开关跟随站点 hideNavbar，在线与本地阅读页共用。
     create('TitleBarManager', () => new TitleBarManager());
     // 反色滤镜是给首页不支持深浅自适应的站点（微信读书、番茄小说）兜底的；
-    // 站点在 manifest 声明 nativeTheme 时交给站点自身机制，不注入。
-    const active = getPluginLoader().getActivePlugin();
-    const nativeTheme = active?.manifest.capabilities.nativeTheme === true;
-    if (!isReader && !nativeTheme) create('ThemeManager', () => new ThemeManager());
+    // 正文页与声明 nativeTheme 的站点由 ThemeManager 按当前路由自行排除。
+    create('ThemeManager', () => new ThemeManager());
     create('StyleManager', () => new StyleManager());
     // 阅读比例徽章：全局开关 showReadingPercent，在线与本地阅读页共用。
     create('ReadingPercentManager', () => new ReadingPercentManager());

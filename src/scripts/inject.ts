@@ -13,6 +13,7 @@ import { invoke, listen } from './core/tauri';
 import { settingsStore } from './core/settings_store';
 import { buildCodeActionMap, resolveShortcutTokens, type ShortcutCatalog } from './core/shortcuts';
 import {
+  bindExitAction,
   ensureExitButton,
   isEdgeHit,
   showExitButton,
@@ -199,7 +200,7 @@ async function main(): Promise<void> {
       if (fresh && typeof cached === 'boolean') return Promise.resolve(cached);
       return invoke<boolean>('is_main_fullscreen').catch(() => false).then((live) => {
         const known = inFullscreen;
-        const value = live || known; // 事件加速器兜底（后端不可达时）
+        const value = live === true || known; // 事件加速器兜底（后端不可达时）
         fsProbeCache = { at: Date.now(), value };
         return value;
       });
@@ -217,25 +218,9 @@ async function main(): Promise<void> {
         const btn = ensureExitButton(document);
         if (btn) {
           showExitButton(btn, hideTimer);
-          if (btn.dataset.wxrdManagedHit !== '1') {
-            btn.dataset.wxrdManagedHit = '1';
-            // 自管理命中（dev.19 真机 hitmap 取证）：微信读书 readerTopBar
-            // (z=80, fixed) 会压住按钮矩形的边角层叠区——DOM 天然命中
-            // 不可达。改为捕获阶段几何判定：pointerdown 落点在按钮 rect 内
-            // 即触发，与层叠大战无关（"范围内皆可点"）。
-            document.addEventListener('pointerdown', (pe) => {
-              if (pe.button !== 0) return;
-              const r = btn.getBoundingClientRect();
-              if (pe.clientX < r.left || pe.clientX > r.right || pe.clientY < r.top || pe.clientY > r.bottom) return;
-              if (!btn.classList.contains('wxrd-edge-shown')) return;
-              pe.preventDefault(); pe.stopImmediatePropagation();
-              invoke('simulate_menu_click', { action: 'toggle_fullscreen' }).catch(() => {});
-            }, true);
-            btn.addEventListener('click', (ce) => {
-              ce.preventDefault();
-              invoke('simulate_menu_click', { action: 'toggle_fullscreen' }).catch(() => {});
-            });
-          }
+          bindExitAction(btn, () => {
+            invoke('simulate_menu_click', { action: 'toggle_fullscreen' }).catch(() => {});
+          });
         }
       });
       return;  // 同步段到此为止（其余逻辑已并入异步回调）
@@ -251,6 +236,7 @@ async function main(): Promise<void> {
     }
     void listen('fullscreen-changed', (event) => {
       inFullscreen = event.payload === true;
+      fsProbeCache = null;
       if (inFullscreen) {
         suppressEdgeMove = true;
         setTimeout(() => { suppressEdgeMove = false; }, 200);

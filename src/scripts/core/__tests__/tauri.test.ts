@@ -35,10 +35,10 @@ describe('Tauri bridge', () => {
     expect(unlisten).toHaveBeenCalledTimes(1);
   });
 
-  it('provides harmless fallbacks before Tauri is injected', async () => {
+  it('rejects commands but keeps listen harmless before Tauri is injected', async () => {
     window.__TAURI__ = undefined as any;
 
-    await expect(invoke('missing')).resolves.toEqual({});
+    await expect(invoke('missing')).rejects.toThrow('missing');
     const cancel = await listen('missing', () => undefined);
     expect(cancel()).toBeUndefined();
   });
