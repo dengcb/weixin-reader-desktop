@@ -27,6 +27,24 @@ export const computeBookFraction = (
   return Math.min(1, Math.max(0, (before + clampedFraction * weightAt(safeIndex)) / total));
 };
 
+/** computeBookFraction 的逆运算：全书进度落在哪个 section 的什么位置。 */
+export const locateBookFraction = (
+  sections: ReadonlyArray<{ size?: number }>,
+  bookFraction: number,
+): { index: number; fraction: number } => {
+  if (!sections.length) return { index: 0, fraction: 0 };
+  const weights = sections.map(({ size }) => (Number.isFinite(size) && size! > 0 ? size! : 1));
+  let remaining = Math.min(1, Math.max(0, bookFraction)) * weights.reduce((a, b) => a + b, 0);
+  for (let index = 0; index < weights.length; index++) {
+    const weight = weights[index]!;
+    if (remaining < weight || index === weights.length - 1) {
+      return { index, fraction: Math.min(1, remaining / weight) };
+    }
+    remaining -= weight;
+  }
+  return { index: 0, fraction: 0 };
+};
+
 /**
  * 章节内当前页 / 总页数计算。
  *

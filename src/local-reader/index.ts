@@ -8,7 +8,7 @@ import { invoke, listen, logToFile, waitForTauri } from '../scripts/core/tauri';
 import type { Chapter, PluginAPI } from '../scripts/core/plugin_types';
 import { EPUB_DOCUMENT_TYPES, chapterBreakCss as buildChapterBreakCss, sanitizeEpubMarkup, wrapSvgSpineDocument } from './epub_security';
 import { resolveLocalKeyboardAction, shouldHandleLocalKeyboardAction } from './keyboard';
-import { computeBookFraction, computeChapterPageProgress } from './progress';
+import { computeBookFraction, computeChapterPageProgress, locateBookFraction } from './progress';
 import { PositionHistory } from './position_history';
 import { RangedFile } from './ranged_file';
 import { PDF_CHAPTER_HEADING, splitTxtChapters, txtChapterToXHTML, type TxtChapter } from './txt';
@@ -889,7 +889,11 @@ class LocalReader implements LocalReaderController {
       ? await invoke<LocalProgress | null>('get_local_reading_progress', { bookId: this.bookId })
       : null;
     let target: { index: number; anchor?: unknown } = { index: this.firstLinearSection() };
-    if (progress) target = this.progressTarget(progress);
+    if (progress) {
+      target = this.progressTarget(progress);
+      // 后端拒绝时间更早的进度：系统时钟回拨后仍须从已存时间继续递增
+      this.lastProgressUpdatedAt = Number(progress.updatedAt) || 0;
+    }
     localReaderLog('restore_start', {
       bookId: this.bookId,
       index: target.index,
@@ -956,6 +960,12 @@ class LocalReader implements LocalReaderController {
     if (progress.format === 'txt' || progress.format === 'pdf') {
       const chapterIndex = this.book?.sections.findIndex(section => section.id === progress.chapterId) ?? -1;
       const index = chapterIndex >= 0 ? chapterIndex : fallbackIndex;
+      const sectionLength = this.book?.sections[index]?.size ?? 0;
+      if (progress.characterOffset! > sectionLength && progress.bookFraction !== undefined) {
+        // 偏移超出本章长度，说明保存之后分章方式变了，改按全书进度定位
+        const located = locateBookFraction(this.book?.sections ?? [], progress.bookFraction);
+        return { index: located.index, anchor: located.fraction };
+      }
       if (Number.isInteger(progress.characterOffset) && progress.characterOffset! >= 0) {
         return { index, anchor: this.textAnchor(progress.characterOffset!) };
       }
