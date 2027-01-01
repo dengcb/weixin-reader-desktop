@@ -201,8 +201,8 @@ mod tests {
 
     #[test]
     fn moving_a_key_frees_its_default_for_others() {
-        assert!(validate_shortcut_keys(&doc_with(json!({ "stealth": "Escape" }))).is_ok());
-        let document = doc_with(json!({ "stealth": "Escape", "auto_flip": "Backquote" }));
+        assert!(validate_shortcut_keys(&doc_with(json!({ "stealth": "F9" }))).is_ok());
+        let document = doc_with(json!({ "stealth": "F9", "auto_flip": "Backquote" }));
         assert!(validate_shortcut_keys(&document).is_ok());
         assert_eq!(effective_token(&document, "auto_flip"), "Backquote");
     }
