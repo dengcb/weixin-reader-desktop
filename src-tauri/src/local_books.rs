@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -270,12 +270,20 @@ fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String>
     result
 }
 
-fn read_document(path: &Path) -> LocalBooksDocument {
-    File::open(path)
+/// 只有文件不存在或内容无效才视为空书架。文件暂时读不出来（被占用、无权限）
+/// 必须报错：调用方随后会整份写回，当成空书架会清空用户的全部图书。
+fn read_document(path: &Path) -> Result<LocalBooksDocument, String> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LocalBooksDocument::default())
+        }
+        Err(error) => return Err(format!("无法读取本地书架：{error}")),
+    };
+    Ok(serde_json::from_slice(&bytes)
         .ok()
-        .and_then(|file| serde_json::from_reader(BufReader::new(file)).ok())
         .filter(|document: &LocalBooksDocument| document.version == HISTORY_VERSION)
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 fn with_document<R: Runtime, T>(
@@ -286,7 +294,7 @@ fn with_document<R: Runtime, T>(
         .lock()
         .map_err(|_| "本地图书仓储锁已损坏".to_string())?;
     let path = history_path(app)?;
-    let mut document = read_document(&path);
+    let mut document = read_document(&path)?;
     let (result, changed) = operation(&mut document)?;
     if changed {
         sort_recent(&mut document);
@@ -313,11 +321,19 @@ fn remove_book_data<R: Runtime>(app: &AppHandle<R>, book_id: &str) {
     }
     crate::local_covers::remove_cover(app, book_id);
     if let Ok(cache_root) = cache_dir(app) {
-        let cache = cache_root.join(book_id);
-        if cache.exists() {
-            let _ = fs::remove_dir_all(cache);
-        }
+        remove_book_cache(&cache_root, book_id);
     }
+}
+
+fn pdf_text_cache_path(cache_root: &Path, book_id: &str) -> PathBuf {
+    cache_root.join(format!("pdf-{book_id}.txt"))
+}
+
+fn remove_book_cache(cache_root: &Path, book_id: &str) {
+    let _ = fs::remove_dir_all(cache_root.join(book_id));
+    let pdf_text = pdf_text_cache_path(cache_root, book_id);
+    let _ = fs::remove_file(pdf_text.with_extension("txt.part"));
+    let _ = fs::remove_file(pdf_text);
 }
 
 fn find_record<R: Runtime>(app: &AppHandle<R>, book_id: &str) -> Result<LocalBookRecord, String> {
@@ -334,15 +350,21 @@ fn find_record_locked<R: Runtime>(
     book_id: &str,
 ) -> Result<LocalBookRecord, String> {
     validate_book_id(book_id)?;
-    let document = read_document(&history_path(app)?);
-    let record = document
+    let document = read_document(&history_path(app)?)?;
+    let mut record = document
         .books
         .iter()
         .find(|book| book.book_id == book_id)
         .cloned()
         .ok_or_else(|| "本地图书记录不存在".to_string())?;
     match fs::metadata(&record.path) {
-        Ok(metadata) if metadata.is_file() => Ok(record),
+        Ok(metadata) if metadata.is_file() => {
+            // 同一路径的文件可能在导入后被替换；MOBI 按 file_size 分段读取，
+            // 沿用导入时的大小会截断或越界。
+            record.file_size = metadata.len();
+            record.modified_at = modified_millis(&metadata);
+            Ok(record)
+        }
         Ok(_) => Err("本地图书路径不是文件".to_string()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Err(format!("MISSING:{}", record.title))
@@ -521,20 +543,22 @@ fn parse_epub_inner(path: &Path) -> Result<(String, bool), String> {
     let manifest = opf_doc
         .descendants()
         .filter(|node| node.is_element() && node.tag_name().name() == "item")
-        .map(|node| {
-            let id = node.attribute("id").ok_or("EPUB manifest item 缺少 id")?;
-            let href = node
-                .attribute("href")
-                .ok_or("EPUB manifest item 缺少 href")?;
-            let media_type = node
-                .attribute("media-type")
-                .ok_or("EPUB manifest item 缺少 media-type")?;
-            Ok((
-                id.to_string(),
-                (resolve_epub_href(&opf_path, href)?, media_type.to_string()),
-            ))
+        .filter_map(|node| {
+            // manifest 可以合法列出远程音视频、字体等资源；条目是否可用只在
+            // spine 真正引用它时才影响能否打开。
+            let id = node.attribute("id")?;
+            let item = (|| {
+                let href = node
+                    .attribute("href")
+                    .ok_or("EPUB manifest item 缺少 href")?;
+                let media_type = node
+                    .attribute("media-type")
+                    .ok_or("EPUB manifest item 缺少 media-type")?;
+                Ok::<_, String>((resolve_epub_href(&opf_path, href)?, media_type.to_string()))
+            })();
+            Some((id.to_string(), item))
         })
-        .collect::<Result<HashMap<_, _>, String>>()?;
+        .collect::<HashMap<_, _>>();
     let spine = opf_doc
         .descendants()
         .filter(|node| {
@@ -554,7 +578,9 @@ fn parse_epub_inner(path: &Path) -> Result<(String, bool), String> {
     for idref in spine {
         let (entry_path, media_type) = manifest
             .get(&idref)
-            .ok_or_else(|| format!("EPUB spine 引用了不存在的 manifest item：{idref}"))?;
+            .ok_or_else(|| format!("EPUB spine 引用了不存在的 manifest item：{idref}"))?
+            .as_ref()
+            .map_err(Clone::clone)?;
         validate_spine_entry(&mut archive, entry_path, media_type)?;
     }
     if let Ok(encryption) = read_zip_text(&mut archive, "META-INF/encryption.xml") {
@@ -726,7 +752,7 @@ fn extract_pdf_text<R: Runtime>(
     app: &AppHandle<R>,
     record: &LocalBookRecord,
 ) -> Result<PathBuf, String> {
-    let cache = cache_dir(app)?.join(format!("pdf-{}.txt", record.book_id));
+    let cache = pdf_text_cache_path(&cache_dir(app)?, &record.book_id);
     let cache_current = fs::metadata(&cache)
         .ok()
         .and_then(|meta| meta.modified().ok())
@@ -1807,10 +1833,13 @@ pub fn get_local_reading_progress<R: Runtime>(
 }
 
 fn read_progress(path: &Path) -> Result<Option<Value>, String> {
-    match File::open(path) {
-        Ok(file) => serde_json::from_reader(BufReader::new(file))
-            .map(Some)
-            .map_err(|error| format!("本地阅读进度损坏：{error}")),
+    match fs::read(path) {
+        // 进度损坏只应丢失位置：返回错误会让这本书再也打不开
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)
+            .inspect_err(|error| {
+                log::warn!(target: "local-books", "progress_corrupt error={error}");
+            })
+            .ok()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("无法读取本地阅读进度：{error}")),
     }
@@ -2037,10 +2066,12 @@ pub(crate) fn book_record_exists<R: Runtime>(app: &AppHandle<R>, book_id: &str) 
     let Ok(path) = history_path(app) else {
         return false;
     };
-    read_document(&path)
-        .books
-        .iter()
-        .any(|book| book.book_id == book_id)
+    read_document(&path).is_ok_and(|document| {
+        document
+            .books
+            .iter()
+            .any(|book| book.book_id == book_id)
+    })
 }
 
 /// 封面落盘（含阅读器前端路径与后台补齐路径）：必须在仓储锁内做「记录仍在」
@@ -2054,11 +2085,10 @@ pub(crate) fn store_cover_if_book_known<R: Runtime>(
     let _guard = LOCAL_BOOKS_LOCK
         .lock()
         .map_err(|_| "本地图书仓储锁已损坏".to_string())?;
-    let document = read_document(&history_path(app)?);
+    let document = read_document(&history_path(app)?)?;
     if !document.books.iter().any(|book| book.book_id == book_id) {
         return Err("本地图书记录不存在".to_string());
     }
-    drop(_guard);
     crate::local_covers::write_cover(app, book_id, bytes)
 }
 
@@ -2084,7 +2114,7 @@ pub fn remove_local_books<R: Runtime>(
             .lock()
             .map_err(|_| "本地图书仓储锁已损坏".to_string())?;
         let path = history_path(&app)?;
-        let mut document = read_document(&path);
+        let mut document = read_document(&path)?;
         let mut removed_ids = Vec::with_capacity(book_ids.len());
         for book_id in &book_ids {
             if forget_record_from_document(&mut document, book_id) {
@@ -2147,7 +2177,7 @@ pub fn clear_local_history(app: AppHandle, window: WebviewWindow) -> Result<(), 
         .lock()
         .map_err(|_| "本地图书仓储锁已损坏".to_string())?;
     let path = history_path(&app)?;
-    let mut document = read_document(&path);
+    let mut document = read_document(&path)?;
     if reset_history_timestamps(&mut document) > 0 {
         atomic_write_json(&path, &document)?;
     }
@@ -3004,6 +3034,48 @@ mod tests {
     }
 
     #[test]
+    fn epub_remote_manifest_resources_only_matter_when_the_spine_uses_them() {
+        let opf = |spine: &str| {
+            format!(
+                r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>测试书</dc:title></metadata><manifest><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/><item id="audio" href="https://example.com/a.mp3" media-type="audio/mpeg"/></manifest><spine><itemref idref="{spine}"/></spine></package>"#
+            )
+        };
+        let body = Some("<html><body>正文</body></html>");
+        let readable = write_test_epub(&opf("chapter"), body);
+        assert_eq!(parse_epub(&readable).unwrap(), ("测试书".to_string(), false));
+        fs::remove_file(&readable).unwrap();
+
+        let remote_spine = write_test_epub(&opf("audio"), body);
+        assert!(parse_epub(&remote_spine).unwrap_err().contains("外部资源"));
+        fs::remove_file(&remote_spine).unwrap();
+    }
+
+    #[test]
+    fn removing_a_book_deletes_its_extracted_pdf_text() {
+        let root = test_path("cache");
+        let removed = "a".repeat(64);
+        let kept = "b".repeat(64);
+        fs::create_dir_all(root.join(&removed)).unwrap();
+        fs::write(pdf_text_cache_path(&root, &removed), "正文").unwrap();
+        fs::write(pdf_text_cache_path(&root, &kept), "正文").unwrap();
+        remove_book_cache(&root, &removed);
+        assert!(!root.join(&removed).exists());
+        assert!(!pdf_text_cache_path(&root, &removed).exists());
+        assert!(pdf_text_cache_path(&root, &kept).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unreadable_shelf_is_an_error_instead_of_an_empty_shelf() {
+        let path = test_path("shelf.json");
+        assert!(read_document(&path).unwrap().books.is_empty());
+        // 路径是目录：各平台都能稳定复现「存在但读不出来」
+        fs::create_dir_all(&path).unwrap();
+        assert!(read_document(&path).is_err());
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn stale_progress_cannot_overwrite_a_newer_position() {
         let directory = test_path("progress");
         let path = directory.join("book.json");
@@ -3013,6 +3085,19 @@ mod tests {
         assert!(!write_progress_if_newer(&path, &stale).unwrap());
         assert_eq!(read_progress(&path).unwrap(), Some(newer));
         assert!(write_progress_if_newer(&path, &json!({ "sectionIndex": 3 })).is_err());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn corrupt_progress_is_treated_as_no_progress() {
+        let directory = test_path("corrupt-progress");
+        let path = directory.join("book.json");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(&path, "{broken").unwrap();
+        assert_eq!(read_progress(&path).unwrap(), None);
+        let progress = json!({ "updatedAt": 1, "sectionIndex": 2 });
+        assert!(write_progress_if_newer(&path, &progress).unwrap());
+        assert_eq!(read_progress(&path).unwrap(), Some(progress));
         fs::remove_dir_all(directory).unwrap();
     }
 

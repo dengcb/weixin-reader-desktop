@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, BufWriter, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -75,12 +75,6 @@ fn is_current_schema(value: &Value) -> bool {
         && value.get("_version").and_then(Value::as_u64).is_some()
 }
 
-fn read_file(path: &Path) -> Result<Value, String> {
-    let file = File::open(path).map_err(|error| format!("Failed to open settings: {error}"))?;
-    serde_json::from_reader(BufReader::new(file))
-        .map_err(|error| format!("Failed to parse settings: {error}"))
-}
-
 fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
     {
@@ -141,7 +135,7 @@ fn atomic_write(path: &Path, value: &Value) -> Result<(), String> {
         replace_file(&temp_path, path)?;
 
         #[cfg(unix)]
-        File::open(parent)
+        fs::File::open(parent)
             .and_then(|directory| directory.sync_all())
             .map_err(|error| format!("Failed to sync config directory: {error}"))?;
         Ok(())
@@ -154,12 +148,18 @@ fn atomic_write(path: &Path, value: &Value) -> Result<(), String> {
 }
 
 fn read_or_reset_locked(path: &Path) -> Result<Value, String> {
-    if path.exists() {
-        if let Ok(value) = read_file(path) {
-            if is_current_schema(&value) {
-                return Ok(value);
+    // 只有文件不存在或内容无效才重置。文件暂时读不出来（被占用、无权限）时
+    // 磁盘上的设置仍然完好，必须报错，不能用默认值覆盖。
+    match fs::read(path) {
+        Ok(bytes) => {
+            if let Ok(value) = serde_json::from_slice(&bytes) {
+                if is_current_schema(&value) {
+                    return Ok(value);
+                }
             }
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Failed to read settings: {error}")),
     }
     let settings = default_settings();
     atomic_write(path, &settings)?;
@@ -575,6 +575,27 @@ mod tests {
             assert!(artifacts.is_empty(), "reset must not create backup files");
             cleanup(&path);
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn settings_locked_by_another_process_are_not_reset() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = temporary_settings_path("locked");
+        SettingsRepository::read_path(&path).unwrap();
+        SettingsRepository::update_path(&path, "global.hideCursor", json!(true)).unwrap();
+        // 允许删除/替换但不允许读取，与安全软件扫描时的共享模式一致
+        const FILE_SHARE_DELETE: u32 = 4;
+        let lock = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_DELETE)
+            .open(&path)
+            .unwrap();
+        assert!(SettingsRepository::read_path(&path).is_err());
+        drop(lock);
+        let current = SettingsRepository::read_path(&path).unwrap();
+        assert_eq!(current["global"]["hideCursor"], true);
+        cleanup(&path);
     }
 
     #[test]
