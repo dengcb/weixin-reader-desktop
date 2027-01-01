@@ -255,7 +255,7 @@ pub fn show_menu_bar_persistent<R: Runtime>(app: &AppHandle<R>) {
     }
     if set_menu_bar_hidden(app, &win, false) {
         MENU_HIDDEN.store(false, Ordering::SeqCst);
-        crate::menu::set_menu_check_state(app, "toggle_menu", false);
+        crate::menu::set_menu_check_state(app, "toggle_menu", true);
     }
 }
 
@@ -276,6 +276,11 @@ pub fn set_menu_bar_hidden<R: Runtime>(
     win: &tauri::WebviewWindow<R>,
     hidden: bool,
 ) -> bool {
+    // rebuild_full_menu 会回调本函数补齐隐藏态。隐藏持续失败时两者会无限
+    // 互相调用直至栈溢出，因此重建过程中的内层调用不再触发重建。
+    thread_local! {
+        static REBUILDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
     let apply = |w: &tauri::WebviewWindow<R>| {
         let outcome = if hidden { w.hide_menu() } else { w.show_menu() };
         if let Err(error) = outcome {
@@ -287,7 +292,7 @@ pub fn set_menu_bar_hidden<R: Runtime>(
     };
     apply(win);
     let mut achieved = matches!(win.is_menu_visible(), Ok(v) if v == !hidden);
-    if !achieved {
+    if !achieved && !REBUILDING.get() {
         // 一次重试：摘除后整菜单重建（全新实例）再执行目标动作。
         // 曾用 app.set_menu(app.menu())——传入同一个缓存对象疑似被
         // tauri/muda 去重为 no-op（dev.7 真机 CDP 三连败实证：SHOW 方向
@@ -295,7 +300,10 @@ pub fn set_menu_bar_hidden<R: Runtime>(
         // rebuild_full_menu 每次构建全新平台菜单并全量下发，代价更高，
         // 正确性优先。
         let _ = win.remove_menu();
-        if crate::menu::rebuild_full_menu(app).is_ok() {
+        REBUILDING.set(true);
+        let rebuilt = crate::menu::rebuild_full_menu(app).is_ok();
+        REBUILDING.set(false);
+        if rebuilt {
             apply(win);
             achieved = matches!(win.is_menu_visible(), Ok(v) if v == !hidden);
         }
@@ -357,13 +365,13 @@ pub fn toggle_menu_bar<R: Runtime>(app: AppHandle<R>) {
         // 后翻转状态，此后 is_menu_bar_visible 与屏幕恒反相，污染 rebuild/
         // hover-reveal 到期收回/全屏同步的 persist_hidden 判定。
         let hidden = MENU_HIDDEN.load(Ordering::SeqCst);
-        let visible_after = !hidden;
-        if set_menu_bar_hidden(&app, &win, visible_after) {
-            MENU_HIDDEN.store(visible_after, Ordering::SeqCst);
-            crate::menu::set_menu_check_state(&app, "toggle_menu", visible_after);
+        let hidden_after = !hidden;
+        if set_menu_bar_hidden(&app, &win, hidden_after) {
+            // 菜单项是「显示菜单栏」，勾选表示可见，由同步函数统一换算
+            sync_menu_hidden_for_fullscreen(&app, hidden_after);
             log::info!(
                 "Ctrl+H toggle 达成：hidden={}（is_menu_visible 校验通过）",
-                visible_after
+                hidden_after
             );
         } else {
             log::error!("切换菜单栏失败且自愈未达成，状态保持不变（重按重试）");
