@@ -3,7 +3,7 @@
   <p>
     <a href="https://github.com/dengcb/weixin-reader-desktop/releases/latest"><img src="https://img.shields.io/badge/release-v2.4.0-23784d?style=flat-square&amp;label=%E4%B8%8B%E8%BD%BD" alt="下载最新版"></a>
     <a href="#下载安装"><img src="https://img.shields.io/badge/macOS-285945?style=flat-square&logo=apple&logoColor=white" alt="macOS"></a>
-    <a href="#下载安装"><img src="https://img.shields.io/badge/Windows-285945?style=flat-square" alt="Windows"></a>
+    <a href="#下载安装"><img src="https://img.shields.io/badge/Windows-285945?style=flat-square&amp;logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0wIDBoMTF2MTFIMHpNMTMgMGgxMXYxMUgxM3pNMCAxM2gxMXYxMUgwek0xMyAxM2gxMXYxMUgxM3oiLz48L3N2Zz4%3D" alt="Windows"></a>
     <a href="#下载安装"><img src="https://img.shields.io/badge/Linux-285945?style=flat-square&logo=linux&logoColor=white" alt="Linux"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/MIT-285945?style=flat-square" alt="MIT License"></a>
   </p>
@@ -17,7 +17,7 @@
   </p>
 </div>
 
-**艾特阅读**把在线书城和本地书架放进同一个窗口。从微信读书切到番茄小说追几章，再回来时，仍能接着上次的位置读。
+**艾特阅读**把在线书城和本地书架放进同一个窗口。从微信读书切到番茄小说追几章，回来时依然能接着读。
 
 切换书城时，按住 <kbd>⌘</kbd>（Windows 和 Linux 上按住 <kbd>Ctrl</kbd>），轻按 <kbd>L</kbd> 依次选书城，松手即可切换。
 
@@ -215,8 +215,8 @@ bun run release:clear    # 清理本地发布文件
 
 ---
 
-<p align="center">
-  <a href="https://reader.dengcb.com/">官网</a> ·
-  <a href="https://github.com/dengcb/weixin-reader-desktop/releases/latest">下载最新版</a> ·
-  <a href="https://github.com/dengcb/weixin-reader-desktop/issues">反馈问题</a>
-</p>
+<div align="center">
+
+**Built with ❤ using Rust & Tauri**
+
+</div>
