@@ -11,6 +11,7 @@
 | TypeScript | Copyright (c) Microsoft Corporation | Apache-2.0 |
 | foliate-js | Copyright (c) 2022 John Factotum | MIT |
 | pdf-extract | Copyright (c) 2019 Junrui Li | MIT |
+| remote-mic | Copyright (C) 2026 SayAll contributors | GPL-3.0-only |
 
 ## Tauri
 
@@ -48,6 +49,9 @@
 - 协议：MIT License
 
 
-## 致谢
+## remote-mic
 
-- Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). Windows 安装包的代码签名证书由 SignPath Foundation 免费提供，详见 [`docs/CODE_SIGNING_POLICY.md`](docs/CODE_SIGNING_POLICY.md)。
+- 项目：https://github.com/HD838A/remote-mic-app
+- Copyright (C) 2026 SayAll contributors
+- 用途：小米蓝牙遥控器 HID 识别与 ATVV 语音链路机制的参考实现（只参考机制、不抄代码，本应用为独立实现）
+- 协议：GPL-3.0-only

@@ -110,6 +110,9 @@ pub fn handle_voice_phase<R: Runtime>(app: &AppHandle<R>, phase: &str) {
     #[cfg(target_os = "macos")]
     {
         if phase == "press" {
+            // 按键边沿即尝试恢复 ATVV 链路（未就绪时清退避/暂停重连）：
+            // 睡眠唤醒或久置断链后，按键本身也能把语音链路拉回来。
+            crate::remote_voice::on_voice_key_pressed();
             let generation = VOICE_PRESS_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
             VOICE_PRESS_PENDING.store(true, Ordering::SeqCst);
             VOICE_PTT_STARTED.store(false, Ordering::SeqCst);

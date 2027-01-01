@@ -107,6 +107,7 @@ interface GitHubRelease {
 interface WorkflowRun {
   id: number;
   event: string;
+  display_title: string;
   head_branch: string | null;
   head_sha: string;
   status: string;
@@ -583,6 +584,8 @@ async function latestWindowsRun(metadata: ReleaseMetadata): Promise<WorkflowRun 
       if (run.event !== 'workflow_dispatch' || Date.parse(run.created_at) < Date.parse(metadata.createdAt)) {
         return false;
       }
+      // 新流程：release:upload 从 main 触发，run-name 带上本次 tag。
+      if (run.head_branch === 'main' && run.display_title === `Windows Release ${metadata.tag}`) return true;
       const onReleaseCommit = run.head_sha === metadata.commit && (!run.head_branch || run.head_branch === metadata.tag);
       if (onReleaseCommit) return true;
       // 签名工作流修复落在发布提交之后时，从该提交触发的成功构建也算这次发布。
@@ -611,7 +614,8 @@ async function runUpload(): Promise<void> {
   const dispatchedAt = Date.now();
   await githubRequest(`/actions/workflows/${workflowFile}/dispatches`, {
     method: 'POST',
-    body: JSON.stringify({ ref: metadata.tag, inputs: { tag: metadata.tag } }),
+    // 工作流定义取默认分支，构建仍按 inputs.tag 检出；签名步骤改完不必重打 tag。
+    body: JSON.stringify({ ref: 'main', inputs: { tag: metadata.tag } }),
   });
   logSuccess(`已触发 Windows + Linux workflow：${ui.cyan(metadata.tag)}`);
 

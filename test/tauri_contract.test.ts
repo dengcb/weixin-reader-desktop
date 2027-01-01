@@ -558,8 +558,8 @@ describe('Tauri application contracts', () => {
     expect(settingsPage).toContain('id="shortcutEditToggle"');
     expect(settingsPage).toContain('id="shortcutResetAll"');
     expect(settingsPage).toContain('id="shortcutOverlay"');
-    // Linux 不接自动更新：检查更新改为提示手动下载并打开 Releases 最新页。
-    expect(settingsPage).toContain("releases/latest");
+    // Linux 不接自动更新：检查更新改为提示手动下载并打开官网下载页（不再指 GitHub Releases）。
+    expect(settingsPage).toContain("const DOWNLOAD_PAGE='https://reader.dengcb.com/'");
     expect(settingsPage).toContain('手动更新');
     expect(settingsPage).toContain('Linux 为手动更新，此项不生效。');
     expect(settingsPage.match(/data-shortcut-id="/g)).toHaveLength(7);

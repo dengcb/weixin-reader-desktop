@@ -77,12 +77,34 @@ describe('CI and release contracts', () => {
     expect(workflow).toContain('actions/checkout@v6');
     expect(workflow).not.toContain('actions/checkout@v4');
     expect(workflow).not.toContain('--no-bundle');
-    expect(workflow.match(/tauri build/g)).toHaveLength(2);
+    expect(workflow.match(/bun run tauri build/g)).toHaveLength(2);
     expect(workflow).toContain('x86_64-pc-windows-msvc');
     expect(workflow).toContain('aarch64-pc-windows-msvc');
     expect(workflow).toContain('windows-11-arm');
     expect(workflow).toContain('TAURI_SIGNING_PRIVATE_KEY');
     expect(workflow).toContain('environment: windows-release');
+    expect(workflow).not.toContain('environment: certum-signing');
+    expect(workflow).toContain('run-name: Windows Release ${{ inputs.tag }}');
+    expect(workflow).not.toContain('signpath');
+    expect(workflow).not.toContain('SIGNPATH_');
+    expect(workflow).toContain('v0.1.13/ssign-windows-x86_64.zip');
+    expect(workflow).toContain('0a24ab7c4f569c04f04434619606bcaee3aa48b4967828067bf9ff1fedaed69f');
+    expect(workflow).toContain('vars.CERTUM_EMAIL');
+    expect(workflow).toContain('secrets.CERTUM_OTP');
+    expect(workflow).toContain('ATREADER_REQUIRE_WINDOWS_SIGN');
+    expect(workflow).toContain('Artec Inc');
+    expect(workflow).toContain('TimeStamperCertificate');
+    expect(workflow).toContain('weixin-reader.exe');
+    expect(workflow).toContain('7z');
+    // 主程序必须在 NSIS 打包前签名：ssign 安装要早于 tauri build。
+    expect(workflow.indexOf('Install pinned ssign (Certum cloud signing)')).toBeLessThan(
+      workflow.indexOf('Build one native NSIS bundle'),
+    );
+    const armJob = workflow.slice(workflow.indexOf('  windows-nsis-arm64:'));
+    expect(armJob.indexOf('Install pinned ssign (Certum cloud signing)')).toBeLessThan(
+      armJob.indexOf('Build native ARM64 NSIS bundle'),
+    );
+    expect(workflow).not.toContain('Sign NSIS installer with Certum SimplySign');
     expect(workflow).toMatch(/validate-release:[\s\S]*?permissions:\s*contents: write/);
     expect(workflow).toContain('releases?per_page=100');
     expect(workflow).not.toContain('releases/tags/${RELEASE_TAG}');
@@ -193,6 +215,13 @@ describe('CI and release contracts', () => {
     ]);
 
     expect(config.bundle.windows.webviewInstallMode.type).toBe('downloadBootstrapper');
+    const windowsSign = await readJson<{
+      bundle: { windows: { signCommand?: { cmd: string; args: string[] } } };
+    }>('src-tauri/tauri.conf.json');
+    expect(windowsSign.bundle.windows.signCommand).toEqual({
+      cmd: 'bun',
+      args: ['../scripts/sign-windows-pe.ts', '%1'],
+    });
     expect(releaseScript).toContain("case 'status':");
     expect(releaseScript).toContain("case 'publish':");
     expect(releaseScript).toContain("[process.execPath, ['run', 'build']]");
@@ -216,5 +245,7 @@ describe('CI and release contracts', () => {
     expect(releaseScript).toContain('const publishedRelease = await githubRequest<GitHubRelease>');
     expect(releaseScript).toContain("prompt.question(`输入完整 tag");
     expect(releaseScript).toContain("draft: false");
+    expect(releaseScript).toContain("ref: 'main'");
+    expect(releaseScript).toContain('inputs: { tag: metadata.tag }');
   });
 });

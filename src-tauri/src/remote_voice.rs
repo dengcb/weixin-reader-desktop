@@ -31,6 +31,7 @@
 //! - 链路生命周期与「语音翻页」开关解耦：有标识缓存时启动建链，否则由 HID
 //!   连接触发；开关关闭也不拆链，语音键随时可临时收音。
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Mutex;
@@ -52,7 +53,7 @@ pub(crate) struct RemoteVoiceStatic {
     active: AtomicBool,
     /// ATVV 链路是否就绪（voice_turner 据此切换监听形态）。
     ready: AtomicBool,
-    /// PTT 识别监听器登记的音频入口；None 时音频被丢弃。
+    /// PTT 识别监听器登记的音频入口；None 时音频进预卷环缓冲。
     audio_tx: Mutex<Option<Sender<Vec<i16>>>>,
 }
 
@@ -62,6 +63,29 @@ static VOICE: Mutex<RemoteVoiceStatic> = Mutex::new(RemoteVoiceStatic {
     ready: AtomicBool::new(false),
     audio_tx: Mutex::new(None),
 });
+
+/// PTT 监听器未登记时的预卷环缓冲上限（2 秒 @16kHz）。监听器晚一步
+/// 起步（首个语音键按下、监听形态切换）时先暂存解码样本，登记时整段
+/// 补发，不丢启动前缀（remote-mic 语音首字调查的「保留启动前缀」）。
+const PRE_ROLL_MAX_SAMPLES: usize = 32_000;
+
+static PRE_ROLL: Mutex<VecDeque<i16>> = Mutex::new(VecDeque::new());
+
+fn clear_pre_roll() {
+    if let Ok(mut ring) = PRE_ROLL.lock() {
+        ring.clear();
+    }
+}
+
+fn push_pre_roll(samples: Vec<i16>) {
+    if let Ok(mut ring) = PRE_ROLL.lock() {
+        ring.extend(samples);
+        let overflow = ring.len().saturating_sub(PRE_ROLL_MAX_SAMPLES);
+        if overflow > 0 {
+            ring.drain(..overflow);
+        }
+    }
+}
 
 /// lib.rs setup（macOS）调用：注入应用句柄。
 pub fn init(app: tauri::AppHandle<tauri::Wry>) {
@@ -111,17 +135,51 @@ pub fn on_remote_connected() {
     macos::wake();
 }
 
+/// 语音键按下（HID，macOS）：链路未就绪立刻发起一轮恢复（清退避/暂停），
+/// 睡眠唤醒或久置断链后按键本身也能把链路拉回来（remote-mic #1311 的教训：
+/// 唤醒后首次按语音键不能只停在重连上）。
+#[cfg(target_os = "macos")]
+pub fn on_voice_key_pressed() {
+    if is_ready() {
+        return;
+    }
+    ensure_started();
+    macos::wake();
+}
+
+/// 系统/屏幕唤醒（NSWorkspace 通知，macOS）：链路未就绪时主动恢复一轮，
+/// 争取在用户按语音键前连回；只对已启动过链路的用户生效。
+#[cfg(target_os = "macos")]
+pub fn on_system_wake() {
+    if !is_active() || is_ready() {
+        return;
+    }
+    log::info!(target: TARGET, "系统/屏幕唤醒，主动恢复 ATVV 语音链路");
+    macos::wake();
+}
+
 /// ATVV 链路是否就绪。
 pub fn is_ready() -> bool {
     VOICE.lock().unwrap().ready.load(Ordering::SeqCst)
 }
 
-/// PTT 监听器登记/摘除音频入口。
+/// PTT 监听器登记/摘除音频入口。登记时先补发预卷缓冲（监听器起步前
+/// 已到达的当前会话音频）；摘除时清空缓冲。
 pub fn set_audio_tx(sender: Option<Sender<Vec<i16>>>) {
     let voice = VOICE.lock().unwrap();
     let guard = voice.audio_tx.lock();
     if let Ok(mut tx) = guard {
         *tx = sender;
+        if let Ok(mut ring) = PRE_ROLL.lock() {
+            if let Some(sender) = tx.as_ref() {
+                if !ring.is_empty() {
+                    let pre_roll: Vec<i16> = ring.drain(..).collect();
+                    let _ = sender.send(pre_roll);
+                }
+            } else {
+                ring.clear();
+            }
+        }
     }
 }
 
@@ -141,15 +199,24 @@ fn notify_availability() {
     }
 }
 
-/// 解码样本送 PTT 监听器（CoreBluetooth 回调线程调用）。
+/// 解码样本送 PTT 监听器（CoreBluetooth 回调线程调用）；监听器尚未
+/// 登记时写入预卷环缓冲，等登记时补发（不丢启动前缀）。
 fn deliver_samples(samples: Vec<i16>) {
     let voice = VOICE.lock().unwrap();
-    let guard = voice.audio_tx.lock();
-    if let Ok(tx) = guard {
+    if let Ok(tx) = voice.audio_tx.lock() {
         if let Some(sender) = tx.as_ref() {
-            let _ = sender.send(samples);
+            match sender.send(samples) {
+                Ok(()) => return,
+                Err(std::sync::mpsc::SendError(returned)) => {
+                    // 接收端刚断开（监听器线程退出途中、尚未 set_audio_tx(None)）：
+                    // 样本转入预卷，下一次登记时补发
+                    push_pre_roll(returned);
+                    return;
+                }
+            }
         }
     }
+    push_pre_roll(samples);
 }
 
 /// 是否应继续链路循环（重试检索前的活性检查）。
@@ -170,7 +237,7 @@ mod macos {
     use super::*;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, ProtocolObject};
-    use objc2::{define_class, msg_send, AllocAnyThread, MainThreadMarker, MainThreadOnly};
+    use objc2::{class, define_class, msg_send, sel, AllocAnyThread, MainThreadMarker, MainThreadOnly};
     use objc2_avf_audio::{AVAudioFormat, AVAudioPCMBuffer};
     use objc2_core_bluetooth::{
         CBCentralManager, CBCentralManagerDelegate, CBCharacteristic,
@@ -188,6 +255,8 @@ mod macos {
         /// CoreBluetooth 的 delegate 是 weak 属性：必须由我们持有，否则
         /// 委托对象立刻释放，所有回调静默丢失。
         delegate: Mutex<Option<SendRetained<AtvvDelegate>>>,
+        /// NSWorkspace 唤醒通知观察者（NSNotificationCenter 不持有观察者）。
+        wake_observer: Mutex<Option<SendRetained<WakeObserver>>>,
         central: Mutex<Option<SendRetained<CBCentralManager>>>,
         /// 是否正在扫描（避免每 5 秒的检索重试叠加扫描）。
         scanning: AtomicBool,
@@ -220,6 +289,7 @@ mod macos {
     fn link() -> &'static LinkState {
         LINK.get_or_init(|| LinkState {
             delegate: Mutex::new(None),
+            wake_observer: Mutex::new(None),
             central: Mutex::new(None),
             scanning: AtomicBool::new(false),
             cached_failed: AtomicBool::new(false),
@@ -516,6 +586,74 @@ mod macos {
 
     unsafe impl objc2_foundation::NSObjectProtocol for AtvvDelegate {}
 
+    define_class!(
+        // SAFETY:
+        // - 超类 NSObject 无子类化要求。
+        // - 本类型不实现 Drop。
+        // - NSWorkspace 通知在主线程派发：MainThreadOnly。
+        #[unsafe(super(objc2::runtime::NSObject))]
+        #[name = "AtReaderWakeObserver"]
+        #[thread_kind = MainThreadOnly]
+        struct WakeObserver;
+
+        impl WakeObserver {
+            #[unsafe(method(workspaceDidWake:))]
+            fn workspace_did_wake(&self, _note: &AnyObject) {
+                // 系统唤醒与屏幕唤醒共用同一入口。
+                crate::remote_voice::on_system_wake();
+            }
+        }
+    );
+
+    unsafe impl objc2_foundation::NSObjectProtocol for WakeObserver {}
+
+    fn new_wake_observer() -> Retained<WakeObserver> {
+        let mtm = MainThreadMarker::new().expect("唤醒观察者创建必须在主线程");
+        let allocated = WakeObserver::alloc(mtm);
+        unsafe { msg_send![allocated, init] }
+    }
+
+    /// 注册 NSWorkspace 唤醒通知（系统唤醒 + 屏幕唤醒）。进程内只装一次：
+    /// 睡眠期间 ATVV 链路可能断开且退避已暂停，唤醒即主动恢复，让第一次
+    /// 按语音键直接进入会话（remote-mic #1311 同款教训）。
+    fn install_wake_observer() {
+        let state = link();
+        if state.wake_observer.lock().is_ok_and(|guard| guard.is_some()) {
+            return;
+        }
+        let observer = new_wake_observer();
+        unsafe {
+            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            if workspace.is_null() {
+                log::warn!(target: TARGET, "未找到 NSWorkspace，唤醒恢复观察者未安装");
+                return;
+            }
+            let center: *mut AnyObject = msg_send![workspace, notificationCenter];
+            if center.is_null() {
+                return;
+            }
+            let observer_ptr: *mut AnyObject =
+                Retained::as_ptr(&observer).cast_mut().cast::<AnyObject>();
+            for name in [
+                "NSWorkspaceDidWakeNotification",
+                "NSWorkspaceScreensDidWakeNotification",
+            ] {
+                let cstr = std::ffi::CString::new(name).expect("通知名不含 NUL");
+                let ns_name: *mut AnyObject =
+                    msg_send![class!(NSString), stringWithUTF8String: cstr.as_ptr()];
+                let _: () = msg_send![
+                    center,
+                    addObserver: observer_ptr,
+                    selector: sel!(workspaceDidWake:),
+                    name: ns_name,
+                    object: std::ptr::null_mut::<AnyObject>()
+                ];
+            }
+        }
+        *state.wake_observer.lock().unwrap() = Some(SendRetained(observer));
+        log::info!(target: TARGET, "已注册系统/屏幕唤醒恢复（ATVV 语音链路）");
+    }
+
     fn new_delegate() -> Retained<AtvvDelegate> {
         let mtm = MainThreadMarker::new().expect("委托创建必须在主线程");
         let allocated = AtvvDelegate::alloc(mtm);
@@ -546,6 +684,7 @@ mod macos {
             );
             return;
         }
+        install_wake_observer();
         unsafe {
             let delegate = new_delegate();
             // delegate 是 weak 属性：存入静态状态，直到进程退出都由我们持有。
@@ -756,6 +895,8 @@ mod macos {
                 lk.audio_buffer.clear();
                 lk.pending_sync = None;
                 lk.decoder = ImaAdpcmDecoder::new();
+                // 每次按住语音键都是一条新流：清掉上一会话的预卷残留
+                clear_pre_roll();
                 log::info!(target: TARGET, "ATVV 流开始 session={}", start.session_id);
             }
             0x0A => {
@@ -808,6 +949,7 @@ mod macos {
             lk.ready = false;
             lk.audio_buffer.clear();
         }
+        clear_pre_roll();
         set_ready_and_notify(false);
         note_retry_failure();
     }
@@ -999,6 +1141,34 @@ mod tests {
         assert_eq!(retry_delay(4), Some(Duration::from_secs(40)));
         assert_eq!(retry_delay(6), Some(Duration::from_secs(60)));
         assert_eq!(retry_delay(7), None);
+    }
+
+    #[test]
+    fn pre_roll_flushes_to_late_listener_and_caps() {
+        // 复位全局入口（其他单测不触碰 audio_tx / 预卷）
+        set_audio_tx(None);
+        // 监听器未登记：样本进预卷而不是被丢弃
+        deliver_samples(vec![1, 2, 3]);
+        deliver_samples(vec![4, 5]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        set_audio_tx(Some(tx));
+        assert_eq!(
+            rx.try_recv().expect("登记时应补发预卷"),
+            vec![1, 2, 3, 4, 5]
+        );
+        // 登记后直送监听器，不再进预卷
+        deliver_samples(vec![6, 7]);
+        assert_eq!(rx.try_recv().unwrap(), vec![6, 7]);
+        // 摘除监听器清空缓冲；超上限只保留最新尾段
+        set_audio_tx(None);
+        deliver_samples(vec![9; PRE_ROLL_MAX_SAMPLES + 10]);
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        set_audio_tx(Some(tx2));
+        let flushed = rx2.try_recv().expect("登记时应补发尾段");
+        assert_eq!(flushed.len(), PRE_ROLL_MAX_SAMPLES);
+        assert!(flushed.iter().all(|&s| s == 9));
+        // 清场
+        set_audio_tx(None);
     }
 
     #[test]

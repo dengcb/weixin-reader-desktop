@@ -475,6 +475,9 @@ macOS 上小米遥控器的音量键、返回键、语音键不可用，是 macO
 - CoreBluetooth 两个运行时坑（均已修）：`CBCentralManager/CBPeripheral.delegate` 是 weak 属性，委托对象必须静态持有，否则回调全部静默丢失；`define_class!` 的方法选择器参数个数在类注册时断言，`didUpdateValueForCharacteristic` 必须写全 `…:error:`，否则遥控器一连上即 abort。
 - `voice_turner.rs`：新增 `ListenMode`（Microphone/RemotePush）。语音键是独立输入：ATVV 就绪且（开关开启或语音键按过）→ PTT 监听器；开关开启但遥控器未就绪 → 常开麦克监听；两者皆无 → 不监听。断开自动回落，设置本身不变。
 - 音频出口：解码样本经 mpsc 送 PTT 监听线程，装 `AVAudioPCMBuffer`（16kHz 单声道 Float32）喂 `SFSpeechAudioBufferRecognitionRequest`；识别回调与 TriggerGate/翻页动作完全复用既有链路。ATVV 模式**不需要麦克风权限**（不用系统录音设备），只要语音识别授权 + 新增的蓝牙授权。
+- 唤醒恢复与预卷缓冲（2027-01-01，参考 remote-mic #1311 与语音首字调查的机制、独立实现）：
+  - 断链恢复补盲：语音键按下边沿（`remote_actions::handle_voice_phase` press）调 `remote_voice::on_voice_key_pressed()`，链路未就绪即清退避/暂停并立即重试；`start_link` 时注册 NSWorkspace 系统/屏幕唤醒通知（`AtReaderWakeObserver`），唤醒时链路未就绪主动恢复一轮——睡眠/久置断链后不再只等 HID 重连，首次按语音键尽量直接进会话。
+  - 预卷环缓冲：PTT 监听器未登记（`audio_tx` 为 None）时 `deliver_samples` 不再丢弃解码样本，写入 2 秒（32000 样本 @16kHz）环缓冲；`set_audio_tx(Some)` 登记时整段补发（保留启动前缀），`0x04` 流开始与断链时清空（环内只会是当前按键会话的音频）。覆盖「语音翻页开关关闭后首次按语音键」与监听形态切换窗口的启动丢字。
 - `Info.plist` 新增 `NSBluetoothAlwaysUsageDescription`；dev 裸二进制缺该键时链路不启动（TCC 守卫）。
 
 ### 真机验收清单（需实体遥控器 + 打包版）

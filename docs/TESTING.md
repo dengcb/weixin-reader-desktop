@@ -94,7 +94,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 | `manager_behavior.test.ts` | 滚动参数、翻页阈值、自动翻页推进、光标/主题清理 |
 | `weread_style_panel.test.ts` | 阅读宽度默认状态、设置持久化、响应式限制和重置 |
 | `test/tauri_contract.test.ts` | 更新端点、窗口状态 denylist、窗口级 UI 零页面控制、Capability 最小权限与插件架构零硬编码/热刷新契约 |
-| `test/release_contract.test.ts` / `test/release_signature.test.ts` / `test/clear_release_safety.test.ts` | 发布产物契约、签名流程与清理脚本安全 |
+| `test/release_contract.test.ts` / `test/release_signature.test.ts` / `test/sign_windows_pe.test.ts` / `test/clear_release_safety.test.ts` | 发布产物契约、签名流程、Windows PE 签名钩子与清理脚本安全 |
 
 ### 运行方式
 

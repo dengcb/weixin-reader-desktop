@@ -68,7 +68,7 @@ afterEach(() => {
 });
 
 describe('Linux manual update prompt', () => {
-  it('shows a short manual-download dialog and opens the latest release page', async () => {
+  it('shows a short manual-download dialog and opens the official download page', async () => {
     const opened = mountLinux();
     await settle();
 
@@ -86,7 +86,7 @@ describe('Linux manual update prompt', () => {
 
     (document.getElementById('confirmOk') as HTMLButtonElement).click();
     await settle();
-    expect(opened).toEqual(['https://github.com/dengcb/weixin-reader-desktop/releases/latest']);
+    expect(opened).toEqual(['https://reader.dengcb.com/']);
     expect(document.getElementById('updateStatus')!.textContent).toBe('已打开下载页');
     expect((document.getElementById('updateBtn') as HTMLButtonElement).disabled).toBe(false);
   });

@@ -1,4 +1,5 @@
 name: Windows Release Bundle
+run-name: Windows Release ${{ inputs.tag }}
 
 on:
   workflow_dispatch:
@@ -7,14 +8,6 @@ on:
         description: Existing draft release tag, for example v1.1.0
         required: true
         type: string
-      signing-policy:
-        description: SignPath signing policy
-        required: false
-        default: release-signing
-        type: choice
-        options:
-          - release-signing
-          - test-signing
 
 permissions:
   contents: read
@@ -84,20 +77,6 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
 
-      - name: Check SignPath availability
-        id: check-signpath
-        env:
-          SIGNPATH_TOKEN: '${{ secrets.SIGNPATH_API_TOKEN }}'
-        shell: bash
-        run: |
-          if [ -n "$SIGNPATH_TOKEN" ]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-            echo "SignPath signing enabled"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "SignPath signing skipped (no API token)"
-          fi
-
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -130,10 +109,33 @@ jobs:
           if ($metadata.tag -ne $env:RELEASE_TAG) { throw 'release metadata tag mismatch' }
           if ($metadata.commit -ne $env:EXPECTED_COMMIT) { throw 'release metadata commit mismatch' }
 
+      # 钉版安装 Le-Syl21/ssign（与 atlink/clat 同一 v0.1.13 与 SHA-256）。
+      # 必须在打包之前安装：主程序 weixin-reader.exe 要在打进 NSIS 之前签名。
+      # ARM64 runner 也跑这份 x86_64 资产：ssign 没有 Windows ARM 包，签名对象是 PE 文件本身。
+      - name: Install pinned ssign (Certum cloud signing)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fsSL -o ssign.zip https://github.com/Le-Syl21/ssign/releases/download/v0.1.13/ssign-windows-x86_64.zip
+          $expected = '0a24ab7c4f569c04f04434619606bcaee3aa48b4967828067bf9ff1fedaed69f'
+          if ((Get-FileHash ssign.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
+            throw 'ssign archive SHA-256 mismatch'
+          }
+          Expand-Archive ssign.zip -DestinationPath "$HOME\.ssign-bin" -Force
+          Remove-Item ssign.zip
+          $match = Get-ChildItem "$HOME\.ssign-bin" -Recurse -Filter 'ssign.exe' | Select-Object -First 1
+          if (-not $match) { throw 'ssign.exe not found in archive' }
+          Add-Content $env:GITHUB_PATH (Split-Path $match.FullName)
+          & $match.FullName --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "ssign --help failed ($LASTEXITCODE)" }
+
       - name: Build one native NSIS bundle
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          CERTUM_EMAIL: ${{ vars.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+          ATREADER_REQUIRE_WINDOWS_SIGN: '1'
         run: bun run tauri build --config src-tauri/tauri.github.conf.json --bundles nsis --target x86_64-pc-windows-msvc -- --locked
 
       - name: Standardize, sign-check, and size-check assets
@@ -144,50 +146,44 @@ jobs:
         run: |
           bun scripts/stage-windows-release.ts
 
-      # SignPath Authenticode 签名（Secret 未配置时自动跳过，回退到 NotSigned）
-      # NSIS 安装包在 Windows 上未签名时会触发 SmartScreen "未知发布者" 警告。
-      # SignPath Foundation 为 OSS 项目提供免费代码签名证书。
-      - name: Upload unsigned installer as GitHub artifact
-        if: steps.check-signpath.outputs.available == 'true'
-        id: upload-unsigned-x64
-        uses: actions/upload-artifact@v6
-        with:
-          name: weixin-reader-x64-unsigned
-          path: release/windows/*-x86_64-setup.exe
-          if-no-files-found: error
+      # Tauri 打包后会把 target 下的 weixin-reader.exe 恢复成未签名原件，
+      # 必须解开 setup.exe，直接验安装包里的主程序。
+      - name: Verify Windows Authenticode signature
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Get-ChildItem release/windows/*-x86_64-setup.exe -File
+          $files = @($installer.FullName)
+          $7z = (Get-Command 7z.exe -ErrorAction SilentlyContinue)?.Source ?? 'C:\Program Files\7-Zip\7z.exe'
+          if (-not (Test-Path -LiteralPath $7z -PathType Leaf)) { throw "7z.exe not found" }
+          $extractDir = Join-Path $env:RUNNER_TEMP 'nsis-inner-x86_64'
+          if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force }
+          & $7z x $installer.FullName "-o$extractDir" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z failed to extract $($installer.Name) (exit $LASTEXITCODE)" }
+          $inner = @(Get-ChildItem -LiteralPath $extractDir -Recurse -File -Filter 'weixin-reader.exe' | ForEach-Object FullName)
+          if ($inner.Count -ne 1) { throw "$($installer.Name) : expected exactly one inner weixin-reader.exe, found $($inner.Count)" }
+          $files += $inner
+          foreach ($path in $files) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $path
+            $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '<none>' }
+            $tsSubject = if ($sig.TimeStamperCertificate) { $sig.TimeStamperCertificate.Subject } else { '<none>' }
+            $publisherOk = $subject -match '^CN="?Artec Inc\.?"?(,|$)'
+            $timestampOk = $null -ne $sig.TimeStamperCertificate
+            if ($sig.Status -ne 'Valid' -or -not $publisherOk -or -not $timestampOk) {
+              Write-Host "::error::$path : status=$($sig.Status) subject=[$subject] timestamp=[$tsSubject] message=$($sig.StatusMessage)"
+              exit 1
+            }
+            Write-Host "✓ Authenticode verified: $path subject=[$subject] timestamp=[$tsSubject]"
+          }
 
-      - name: Sign with SignPath
-        if: steps.check-signpath.outputs.available == 'true'
-        id: signpath-x64
-        # v2 走已废弃的 githubactions.connectors.signpath.io，会直接返回
-        # "Invalid URL for GitHub API."。v3 改用 Pipeline Connector，入参不变。
-        uses: signpath/github-action-submit-signing-request@v3
-        with:
-          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
-          organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'
-          project-slug: 'weixin-reader-desktop'
-          signing-policy-slug: '${{ inputs.signing-policy }}'
-          github-artifact-id: '${{ steps.upload-unsigned-x64.outputs.artifact-id }}'
-          wait-for-completion: true
-          output-artifact-directory: 'release/windows-signed'
-
-      - name: Finalize installer (signed or unsigned), re-sign updater, and compute hashes
+      - name: Finalize installer, re-sign updater, and compute hashes
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         shell: pwsh
         run: |
           $installer = Get-ChildItem release/windows/*-x86_64-setup.exe -File
-          # 如果 SignPath 签名成功，用签名后的文件替换原始文件
-          $signedDir = 'release/windows-signed'
-          if (Test-Path $signedDir) {
-            $signed = Get-ChildItem "$signedDir/*-x86_64-setup.exe" -File
-            if ($signed) {
-              Copy-Item $signed.FullName $installer.FullName -Force
-              Write-Host "Replaced with SignPath signed installer"
-            }
-          }
-          # Authenticode 签名改变了安装包内容，必须用 Tauri signer 对最终文件重新生成 updater .sig
+          # Authenticode 已在打包阶段完成；仍按最终安装包字节重签 updater，避免 stage 后签名漂移。
           bunx tauri signer sign $installer.FullName
           if ($LASTEXITCODE -ne 0) { throw "tauri signer sign failed" }
           Write-Host "Re-generated updater signature for $($installer.Name)"
@@ -199,7 +195,7 @@ jobs:
           $info.installerSha256 = $hash
           $info.authenticodeStatus = $authenticode
           $info | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8NoBOM $infoPath
-          # SignPath 改写了 exe，校验文件必须跟着签名后的字节，否则 R2 镜像会拒绝。
+          # 校验文件必须跟着最终安装包字节，否则 R2 镜像会拒绝。
           # -NoNewline 是 FileSystem 动态开关：写在位置参数前会把路径吞掉，内容被当成文件名。
           $sumsPath = Join-Path (Split-Path $infoPath) $info.checksumAsset
           Set-Content -LiteralPath $sumsPath -Value "$hash  $($info.installerAsset)`n" -Encoding utf8NoBOM -NoNewline
@@ -234,20 +230,6 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
 
-      - name: Check SignPath availability
-        id: check-signpath
-        env:
-          SIGNPATH_TOKEN: '${{ secrets.SIGNPATH_API_TOKEN }}'
-        shell: bash
-        run: |
-          if [ -n "$SIGNPATH_TOKEN" ]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-            echo "SignPath signing enabled"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "SignPath signing skipped (no API token)"
-          fi
-
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -280,10 +262,31 @@ jobs:
           if ($metadata.tag -ne $env:RELEASE_TAG) { throw 'release metadata tag mismatch' }
           if ($metadata.commit -ne $env:EXPECTED_COMMIT) { throw 'release metadata commit mismatch' }
 
+      # 与 x64 腿同一钉版 ssign；必须在打包之前安装，ARM64 runner 通过 x64 仿真运行该工具。
+      - name: Install pinned ssign (Certum cloud signing)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fsSL -o ssign.zip https://github.com/Le-Syl21/ssign/releases/download/v0.1.13/ssign-windows-x86_64.zip
+          $expected = '0a24ab7c4f569c04f04434619606bcaee3aa48b4967828067bf9ff1fedaed69f'
+          if ((Get-FileHash ssign.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
+            throw 'ssign archive SHA-256 mismatch'
+          }
+          Expand-Archive ssign.zip -DestinationPath "$HOME\.ssign-bin" -Force
+          Remove-Item ssign.zip
+          $match = Get-ChildItem "$HOME\.ssign-bin" -Recurse -Filter 'ssign.exe' | Select-Object -First 1
+          if (-not $match) { throw 'ssign.exe not found in archive' }
+          Add-Content $env:GITHUB_PATH (Split-Path $match.FullName)
+          & $match.FullName --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "ssign --help failed ($LASTEXITCODE)" }
+
       - name: Build native ARM64 NSIS bundle
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          CERTUM_EMAIL: ${{ vars.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+          ATREADER_REQUIRE_WINDOWS_SIGN: '1'
         run: bun run tauri build --config src-tauri/tauri.github.conf.json --bundles nsis --target aarch64-pc-windows-msvc -- --locked
 
       - name: Standardize, sign-check, and size-check assets
@@ -294,48 +297,44 @@ jobs:
         run: |
           bun scripts/stage-windows-release.ts
 
-      # SignPath Authenticode 签名（与 x64 job 完全对称）
-      - name: Upload unsigned installer as GitHub artifact
-        if: steps.check-signpath.outputs.available == 'true'
-        id: upload-unsigned-arm64
-        uses: actions/upload-artifact@v6
-        with:
-          name: weixin-reader-arm64-unsigned
-          path: release/windows/*-aarch64-setup.exe
-          if-no-files-found: error
+      # Tauri 打包后会把 target 下的 weixin-reader.exe 恢复成未签名原件，
+      # 必须解开 setup.exe，直接验安装包里的主程序。
+      - name: Verify Windows Authenticode signature
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Get-ChildItem release/windows/*-aarch64-setup.exe -File
+          $files = @($installer.FullName)
+          $7z = (Get-Command 7z.exe -ErrorAction SilentlyContinue)?.Source ?? 'C:\Program Files\7-Zip\7z.exe'
+          if (-not (Test-Path -LiteralPath $7z -PathType Leaf)) { throw "7z.exe not found" }
+          $extractDir = Join-Path $env:RUNNER_TEMP 'nsis-inner-aarch64'
+          if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force }
+          & $7z x $installer.FullName "-o$extractDir" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z failed to extract $($installer.Name) (exit $LASTEXITCODE)" }
+          $inner = @(Get-ChildItem -LiteralPath $extractDir -Recurse -File -Filter 'weixin-reader.exe' | ForEach-Object FullName)
+          if ($inner.Count -ne 1) { throw "$($installer.Name) : expected exactly one inner weixin-reader.exe, found $($inner.Count)" }
+          $files += $inner
+          foreach ($path in $files) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $path
+            $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '<none>' }
+            $tsSubject = if ($sig.TimeStamperCertificate) { $sig.TimeStamperCertificate.Subject } else { '<none>' }
+            $publisherOk = $subject -match '^CN="?Artec Inc\.?"?(,|$)'
+            $timestampOk = $null -ne $sig.TimeStamperCertificate
+            if ($sig.Status -ne 'Valid' -or -not $publisherOk -or -not $timestampOk) {
+              Write-Host "::error::$path : status=$($sig.Status) subject=[$subject] timestamp=[$tsSubject] message=$($sig.StatusMessage)"
+              exit 1
+            }
+            Write-Host "✓ Authenticode verified: $path subject=[$subject] timestamp=[$tsSubject]"
+          }
 
-      - name: Sign with SignPath
-        if: steps.check-signpath.outputs.available == 'true'
-        id: signpath-arm64
-        # v2 走已废弃的 githubactions.connectors.signpath.io，会直接返回
-        # "Invalid URL for GitHub API."。v3 改用 Pipeline Connector，入参不变。
-        uses: signpath/github-action-submit-signing-request@v3
-        with:
-          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
-          organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'
-          project-slug: 'weixin-reader-desktop'
-          signing-policy-slug: '${{ inputs.signing-policy }}'
-          github-artifact-id: '${{ steps.upload-unsigned-arm64.outputs.artifact-id }}'
-          wait-for-completion: true
-          output-artifact-directory: 'release/windows-signed'
-
-      - name: Finalize installer (signed or unsigned), re-sign updater, and compute hashes
+      - name: Finalize installer, re-sign updater, and compute hashes
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         shell: pwsh
         run: |
           $installer = Get-ChildItem release/windows/*-aarch64-setup.exe -File
-          # 如果 SignPath 签名成功，用签名后的文件替换原始文件
-          $signedDir = 'release/windows-signed'
-          if (Test-Path $signedDir) {
-            $signed = Get-ChildItem "$signedDir/*-aarch64-setup.exe" -File
-            if ($signed) {
-              Copy-Item $signed.FullName $installer.FullName -Force
-              Write-Host "Replaced with SignPath signed installer"
-            }
-          }
-          # Authenticode 签名改变了安装包内容，必须用 Tauri signer 对最终文件重新生成 updater .sig
+          # Authenticode 已在打包阶段完成；仍按最终安装包字节重签 updater，避免 stage 后签名漂移。
           bunx tauri signer sign $installer.FullName
           if ($LASTEXITCODE -ne 0) { throw "tauri signer sign failed" }
           Write-Host "Re-generated updater signature for $($installer.Name)"
@@ -347,7 +346,7 @@ jobs:
           $info.installerSha256 = $hash
           $info.authenticodeStatus = $authenticode
           $info | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8NoBOM $infoPath
-          # SignPath 改写了 exe，校验文件必须跟着签名后的字节，否则 R2 镜像会拒绝。
+          # 校验文件必须跟着最终安装包字节，否则 R2 镜像会拒绝。
           # -NoNewline 是 FileSystem 动态开关：写在位置参数前会把路径吞掉，内容被当成文件名。
           $sumsPath = Join-Path (Split-Path $infoPath) $info.checksumAsset
           Set-Content -LiteralPath $sumsPath -Value "$hash  $($info.installerAsset)`n" -Encoding utf8NoBOM -NoNewline
@@ -369,7 +368,7 @@ jobs:
           gh release view $env:RELEASE_TAG --json url,isDraft,assets
 
   # Linux x86_64：与 Windows job 同构（校验 tag/metadata → 构建 → 整理哈希 → 只传 draft），
-  # 但无 Authenticode/SignPath 与 updater 签名：Linux 不接自动更新，更新清单不含 Linux。
+  # 但无 Authenticode/Certum 与 updater 签名：Linux 不接自动更新，更新清单不含 Linux。
   # 仅提供 deb（覆盖 Debian/Ubuntu 主流），不打包 AppImage/RPM。
   linux-x86_64:
     name: Linux x86_64 (deb)

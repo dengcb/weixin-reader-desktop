@@ -1,6 +1,6 @@
 # Code signing policy
 
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+Windows 安装包使用 Certum 云端代码签名证书（SimplySign），发布者 `CN=Artec Inc.`，并带 RFC3161 时间戳。
 
 ## 项目与角色
 
@@ -8,8 +8,8 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 - 许可证：[MIT](../LICENSE)
 - Committer、Reviewer：Deng Changbin（[@dengcb](https://github.com/dengcb)）
 - Approver：Deng Changbin（[@dengcb](https://github.com/dengcb)）
-- 所有可写入仓库、审核变更和批准签名的账号都必须在 GitHub 与 SignPath 启用多因素认证。
-- Reviewer 审核外部贡献；Approver 逐次人工批准正式发布标签的签名请求。
+- 所有可写入仓库、审核变更和批准签名的账号都必须在 GitHub 启用多因素认证。
+- Reviewer 审核外部贡献；Approver 逐次确认正式发布标签对应的 Windows 签名构建。
 
 ## 隐私与网络访问
 
@@ -19,46 +19,38 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 - 只签署本仓库正式版本标签对应、由受保护 GitHub Actions 工作流从该标签源码构建的 Windows NSIS 产物。
 - 标签版本、`package.json`、Tauri 配置、Cargo 根包版本和发布元数据必须一致。
-- 每次签名都要求人工批准；不签署本地构建、分支构建、PR 构建、第三方二进制或来源不可验证的产物。
-- SignPath 对最终 NSIS `exe` 完成 Authenticode 签名后，才使用项目长期不变的 Tauri updater 私钥生成 `.sig`。任何会改变 `exe` 字节的操作都必须发生在 updater 签名之前。
+- 不签署本地构建、分支构建、PR 构建、第三方二进制或来源不可验证的产物。
+- Certum 在 Tauri 打包过程中签署主程序 `weixin-reader.exe` 和最终 NSIS 安装包；Authenticode 完成之后，才使用项目长期不变的 Tauri updater 私钥生成 `.sig`。任何会改变安装包字节的操作都必须发生在 updater 签名之前。
 - Tauri updater 签名用于更新完整性与连续性验证；它不代表 Windows Authenticode 发布者身份。
 - 正式 Release 同时发布 SHA-256。任何来源、审核、签名或哈希校验不满足政策的产物都不得发布。
 
-项目已获 SignPath Foundation 批准，通过 GitHub Actions 自动完成 Authenticode 签名。证书状态从 `CSR PENDING` 转为 `Active` 后，所有正式 Windows NSIS 产物将自动携带 Authenticode 签名。此前的版本（v1.4.0 及更早）因证书尚未签发，Windows 安装包未携带 Authenticode 签名。
-
-## SignPath GitHub Actions 集成
+## Certum GitHub Actions 集成
 
 ### 仓库内文件
 
-- `.signpath/artifact-configurations/default.xml` — 签名规则，告诉 SignPath 对 NSIS exe 做 Authenticode 签名。此文件必须在仓库的默认分支上，SignPath GitHub App 从仓库读取。
-- `.github/workflows/release.yml` — 两个 Windows job（x64 + ARM64）各包含签名步骤。
+- `.github/workflows/release.yml` — 两个 Windows job（x64 + ARM64）在 `tauri build` 之前安装钉版 `ssign`。Tauri 通过 `bundle.windows.signCommand` 调用 [`scripts/sign-windows-pe.ts`](../scripts/sign-windows-pe.ts)，在打包阶段签署主程序和 NSIS 安装包，再复核签名状态。
+- [`scripts/sign-windows-pe.ts`](../scripts/sign-windows-pe.ts) — 正式发布腿要求 Certum 凭据；本地或商店构建没有凭据时跳过签名。
 
-### GitHub Secrets / Variables
+正式 Windows 构建由 `bun run release:upload` 触发：工作流从 `main` 读取，产物仍按已创建的版本 tag 检出。
+
+### GitHub Environment：`windows-release`
 
 | 类型 | Name | 用途 |
 |------|------|------|
-| Secret | `SIGNPATH_API_TOKEN` | SignPath 后台创建的 API Token（Submitter 角色），Secret 未配置时自动跳过签名 |
-| Variable | `SIGNPATH_ORGANIZATION_ID` | SignPath 组织 ID（GUID） |
+| Variable | `CERTUM_EMAIL` | Certum SimplySign 账户邮箱 |
+| Secret | `CERTUM_OTP` | SimplySign 注册二维码里的完整 `otpauth://` URI；Certum 用 SHA-256 算 TOTP，只放裸 base32 会按 SHA-1 登录失败 |
+| Secret | `TAURI_SIGNING_PRIVATE_KEY` | Tauri updater 私钥 |
+| Secret | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 上述私钥口令 |
+
+`CERTUM_OTP` 视同签名口令：只放密码管理器和 GitHub secret，不进日志、聊天或仓库。
 
 ### 签名流程
 
-每个 Windows job 在 stage 标准化之后、上传到 draft release 之前：
+每个 Windows job 在 `tauri build` 之前安装签名工具，打包完成后再复核：
 
-1. `actions/upload-artifact@v6` 上传未签名的 exe 作为 GitHub artifact。
-2. `signpath/github-action-submit-signing-request@v3` 提交签名请求，SignPath 通过 GitHub artifact ID 拉取文件，完成 Authenticode 签名后返回。v2 的旧连接器会返回 “Invalid URL for GitHub API.”，不能再退回。
-3. 下载签名后的 exe 替换原始文件，重新计算 SHA256 和 Authenticode 状态。
-4. `SIGNPATH_API_TOKEN` Secret 未配置时，签名步骤通过 `if: steps.check-signpath.outputs.available == 'true'` 自动跳过，回退到 NotSigned。
+1. 下载钉版 `ssign` v0.1.13，并核对压缩包 SHA-256。
+2. `tauri build` 通过 `signCommand` 调用 `ssign --email "$CERTUM_EMAIL"`，用 SimplySign 云端证书签署主程序 `weixin-reader.exe` 和 NSIS 安装包。正式发布设置 `ATREADER_REQUIRE_WINDOWS_SIGN=1`，凭据缺失则直接失败，不再回退到未签名产物。
+3. 用 7-Zip 解开安装包，复核安装包本身和内嵌的 `weixin-reader.exe`：状态为 `Valid`、发布者为 `Artec Inc.`、且带时间戳。Tauri 打包后会把 `target` 下的主程序恢复成未签名原件，所以不能拿那个路径当交付物。
+4. 按最终安装包字节重算 SHA-256，并重新生成 Tauri updater `.sig`。
 
-### SignPath 后台配置
-
-- 项目：`weixin-reader-desktop`
-- 签名策略：`release-signing`
-- Trusted Build System：GitHub.com
-- Artifact Configuration：指向仓库的 `.signpath/artifact-configurations/default.xml`
-- 安装 SignPath GitHub App 到仓库
-
-## 感谢
-
-感谢 [SignPath Foundation](https://signpath.org/) 为本开源项目免费提供代码签名证书和签名服务。SignPath Foundation 让开源项目无需购买昂贵的代码签名证书，即可为用户提供受信任的 Windows 安装包，消除 SmartScreen "未知发布者" 警告。
-
-**[SignPath Foundation — Free Code Signing for Open Source](https://signpath.org/)**
+`ssign` 升级必须同时改版本号和摘要。ARM64 runner 没有单独的 Windows ARM 包，沿用同一份 x86_64 `ssign`。

@@ -10,10 +10,12 @@ use tauri::{AppHandle, Runtime};
 
 use crate::plugin_manager;
 
-/// 主源 raw.githubusercontent（与仓库实时同步）；备源 jsDelivr 镜像
-/// （国内可达性更好，但缓存滞后数小时，仅作主源失败后的回退）。
-/// 索引中的 atrd 路径为相对路径，按源基址拼接。
-pub const UPDATE_BASES: [&str; 2] = [
+/// 插件更新源按顺序尝试：主源为自有 CDN（Cloudflare R2 镜像，国内可达，
+/// 由 push 触发的镜像工作流随 plugins/ 变更同步）；备源 raw.githubusercontent
+/// （与仓库实时同步，GitHub 不可达时不可用）；备源 jsDelivr 镜像（缓存滞后
+/// 数小时，国内可达性亦不稳定）。索引中的 atrd 路径为相对路径，按源基址拼接。
+pub const UPDATE_BASES: [&str; 3] = [
+    "https://cdn.dengcb.net/reader",
     "https://raw.githubusercontent.com/dengcb/weixin-reader-desktop/main",
     "https://cdn.jsdelivr.net/gh/dengcb/weixin-reader-desktop@main",
 ];
@@ -146,5 +148,19 @@ mod tests {
         assert!(!is_newer_version("1.0.0-beta", "1.0.0"));
         assert!(!is_newer_version("", "1.0.0"));
         assert!(!is_newer_version("1.0.0", "未知"));
+    }
+
+    #[test]
+    fn update_sources_start_with_own_cdn_and_join_relative_paths() {
+        // 连不上 GitHub 时客户端仍要有可用源：自有 CDN 必须排第一，
+        // 且基址与镜像 key 布局（reader/plugins/...）一致。
+        assert_eq!(UPDATE_BASES[0], "https://cdn.dengcb.net/reader");
+        for base in UPDATE_BASES {
+            assert!(!base.ends_with('/'), "基址不得以 / 结尾：{base}");
+        }
+        assert_eq!(
+            format!("{}{INDEX_PATH}", UPDATE_BASES[0]),
+            "https://cdn.dengcb.net/reader/plugins/index.json"
+        );
     }
 }
