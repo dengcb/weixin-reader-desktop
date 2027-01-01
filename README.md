@@ -1,7 +1,7 @@
 <div align="center">
   <a href="screen.jpg"><img src=".github/assets/atreader-hero.webp" width="1080" alt="艾特阅读 · 一个安静的桌面阅读窗口。点击查看微信读书深色模式的完整截图。"></a>
   <p>
-    <a href="https://github.com/dengcb/weixin-reader-desktop/releases/latest"><img src="https://img.shields.io/badge/release-v2.4.0-23784d?style=flat-square&label=下载" alt="下载最新版"></a>
+    <a href="https://github.com/dengcb/weixin-reader-desktop/releases/latest"><img src="https://img.shields.io/badge/release-v2.4.0-23784d?style=flat-square&amp;label=%E4%B8%8B%E8%BD%BD" alt="下载最新版"></a>
     <a href="#下载安装"><img src="https://img.shields.io/badge/macOS-285945?style=flat-square&logo=apple&logoColor=white" alt="macOS"></a>
     <a href="#下载安装"><img src="https://img.shields.io/badge/Windows-285945?style=flat-square" alt="Windows"></a>
     <a href="#下载安装"><img src="https://img.shields.io/badge/Linux-285945?style=flat-square&logo=linux&logoColor=white" alt="Linux"></a>
@@ -12,7 +12,8 @@
     <a href="#下载安装"><strong>下载安装</strong></a> ·
     <a href="https://reader.dengcb.com/#plugins">获取书城插件</a> ·
     <a href="#开发指南">开发指南</a> ·
-    <a href="#技术架构">技术架构</a>
+    <a href="#技术架构">技术架构</a> ·
+    <a href="#-赞赏支持">赞赏支持</a>
   </p>
 </div>
 
@@ -204,16 +205,13 @@ bun run release:clear    # 清理本地发布文件
 - **开源许可** · [MIT License](LICENSE) © 2027
 - **本地阅读** · EPUB 和 MOBI/AZW3 阅读使用 [foliate-js](https://github.com/johnfactotum/foliate-js) 核心模块，采用 MIT 许可。详见[第三方许可](THIRD-PARTY-NOTICES.md)。
 
-<details>
-<summary><strong>请作者喝杯咖啡</strong></summary>
+## ☕ 赞赏支持
 
 如果艾特阅读陪你读完了一本喜欢的书，欢迎给项目点一颗 Star，或用微信扫码赞赏。所有功能都可以免费使用。
 
 <p align="center">
   <img src=".github/assets/sponsor.png" alt="微信赞赏码" width="180">
 </p>
-
-</details>
 
 ---
 

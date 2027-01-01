@@ -496,25 +496,8 @@ async function ensureTag(metadata: ReleaseMetadata): Promise<void> {
   }
 }
 
-function releaseBody(version: string, x64Authenticode = 'NotSigned', arm64Authenticode = 'NotSigned'): string {
-  const lines = [
-    `艾特阅读 v${version}`,
-    '',
-    `[Code signing policy](${repoUrl}/blob/v${version}/docs/CODE_SIGNING_POLICY.md)`,
-  ];
-  if (x64Authenticode !== 'Valid' || arm64Authenticode !== 'Valid') {
-    lines.push(
-      '',
-      '> Windows 安装包暂未进行 Authenticode 发布者签名，可能触发 SmartScreen“未知发布者”提示。',
-      '> Windows 资产附带 SHA-256；Tauri updater 签名只用于更新完整性验证，不是 Windows 发布者签名。',
-    );
-  }
-  lines.push(
-    '',
-    '> Linux 提供 x86_64 与 ARM64 的 `.deb`（Debian/Ubuntu 系），SHA-256 见同名 SHA256SUMS 文件；Arch 系下载同一 release 附带的 `PKGBUILD` 与 `weixin-reader.install` 后执行 `makepkg -si` 即可。',
-    '> Linux 不接自动更新（更新清单不含 Linux 平台），请下载新安装包手动升级，用户数据保留。',
-  );
-  return lines.join('\n');
+function releaseBody(version: string): string {
+  return `艾特阅读 v${version}`;
 }
 
 async function ensureDraft(metadata: ReleaseMetadata): Promise<GitHubRelease> {
@@ -904,7 +887,7 @@ async function runPublish(): Promise<void> {
     body: JSON.stringify({
       draft: false,
       make_latest: 'true',
-      body: releaseBody(metadata.version, windows.authenticodeStatus, windowsArm64.authenticodeStatus),
+      body: releaseBody(metadata.version),
     }),
   });
   logSuccess(`${metadata.tag} 已正式发布：${publishedRelease.html_url}`);
