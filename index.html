@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>艾特阅读 · 多站点桌面阅读客户端</title>
 <meta name="description" content="基于 Tauri v2 + Rust 的高性能多站点桌面阅读客户端，官方支持微信读书、番茄小说、起点中文、七猫小说、得到、掌阅、多看与本地 TXT / EPUB / MOBI / PDF 电子书，极致轻量、原生体验">
-<link rel="icon" type="image/png" href="logo.png">
-<link rel="apple-touch-icon" href="logo.png">
+<link rel="icon" type="image/png" sizes="16x16" href="favicon-16.png">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 a{text-decoration:none}
@@ -487,14 +488,14 @@ body::before{
   <!-- ===== Hero ===== -->
   <header class="hero">
     <div class="hero-brand">
-      <img src="logo.png" alt="艾特阅读" class="hero-logo">
+      <img src="logo.png?v=2" alt="艾特阅读" class="hero-logo">
       <h1>艾特阅读</h1>
     </div>
     <p class="hero-tag">基于 Tauri v2 + Rust 的高性能多站点桌面阅读客户端</p>
     <p class="hero-sub">
       <span>微信读书 · 番茄小说 · 起点中文 · 七猫小说 · 得到 · 掌阅 · 多看 · 本地电子书</span><br>
       <span>极致轻量 ~5MB · 原生性能 · 摸鱼必备</span><br>
-      <span>完全开源 · macOS / Windows</span>
+      <span>完全开源 · macOS / Windows / Linux</span>
     </p>
 
     <div class="download-area">
@@ -664,7 +665,7 @@ body::before{
           <span class="plugin-tag">官方开发</span>
         </div>
       </div>
-      <a class="plugin-download" href="https://github.com/dengcb/weixin-reader-desktop/raw/main/plugins/weread.atrd">下载插件</a>
+      <a class="plugin-download" href="https://cdn.dengcb.net/reader/plugins/weread.atrd">下载插件</a>
     </div>
     <div class="plugin-card">
       <div class="plugin-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" version="1.1" viewBox="0 0 24 24">
@@ -686,7 +687,7 @@ body::before{
           <span class="plugin-tag">官方开发</span>
         </div>
       </div>
-      <a class="plugin-download" href="https://github.com/dengcb/weixin-reader-desktop/raw/main/plugins/fanqie.atrd">下载插件</a>
+      <a class="plugin-download" href="https://cdn.dengcb.net/reader/plugins/fanqie.atrd">下载插件</a>
     </div>
 
     <div class="plugin-card">
@@ -702,7 +703,7 @@ body::before{
           <span class="plugin-tag">官方开发</span>
         </div>
       </div>
-      <a class="plugin-download" href="https://github.com/dengcb/weixin-reader-desktop/raw/main/plugins/qidian.atrd">下载插件</a>
+      <a class="plugin-download" href="https://cdn.dengcb.net/reader/plugins/qidian.atrd">下载插件</a>
     </div>
 
     <div class="plugin-card">
@@ -727,7 +728,7 @@ body::before{
           <span class="plugin-tag">官方开发</span>
         </div>
       </div>
-      <a class="plugin-download" href="https://github.com/dengcb/weixin-reader-desktop/raw/main/plugins/qimao.atrd">下载插件</a>
+      <a class="plugin-download" href="https://cdn.dengcb.net/reader/plugins/qimao.atrd">下载插件</a>
     </div>
 
     <div class="plugin-card">
@@ -776,7 +777,7 @@ body::before{
           <span class="plugin-tag">官方开发</span>
         </div>
       </div>
-      <a class="plugin-download" href="https://github.com/dengcb/weixin-reader-desktop/raw/main/plugins/dedao.atrd">下载插件</a>
+      <a class="plugin-download" href="https://cdn.dengcb.net/reader/plugins/dedao.atrd">下载插件</a>
     </div>
 
     <div class="plugin-card">
@@ -795,7 +796,7 @@ body::before{
           <span class="plugin-tag">官方开发</span>
         </div>
       </div>
-      <a class="plugin-download" href="https://github.com/dengcb/weixin-reader-desktop/raw/main/plugins/ireader.atrd">下载插件</a>
+      <a class="plugin-download" href="https://cdn.dengcb.net/reader/plugins/ireader.atrd">下载插件</a>
     </div>
 
     <div class="plugin-card">
@@ -814,7 +815,7 @@ body::before{
           <span class="plugin-tag">官方开发</span>
         </div>
       </div>
-      <a class="plugin-download" href="https://github.com/dengcb/weixin-reader-desktop/raw/main/plugins/duokan.atrd">下载插件</a>
+      <a class="plugin-download" href="https://cdn.dengcb.net/reader/plugins/duokan.atrd">下载插件</a>
     </div>
 
     <div class="plugin-card">
@@ -832,7 +833,7 @@ body::before{
           <span class="plugin-tag">沉浸模式</span>
         </div>
       </div>
-      <a class="plugin-download" href="https://github.com/dengcb/weixin-reader-desktop/raw/main/plugins/zread.atrd">下载插件</a>
+      <a class="plugin-download" href="https://cdn.dengcb.net/reader/plugins/zread.atrd">下载插件</a>
     </div>
 
     <p class="plugin-dev-link">想要适配其他网站？阅读 <a href="https://github.com/dengcb/weixin-reader-desktop/blob/main/docs/PLUGIN_DEVELOPMENT.md">第三方插件开发指南</a>，以番茄插件为模板开始开发</p>
@@ -845,7 +846,7 @@ body::before{
       <a href="https://github.com/dengcb/weixin-reader-desktop/releases/latest">下载更新</a>
       <a href="https://github.com/dengcb/weixin-reader-desktop/issues">问题反馈</a>
     </div>
-    <p class="footer-copy">© 2026 <a href="https://dengcb.com">dengcb</a> · <a href="https://github.com/dengcb/weixin-reader-desktop/blob/main/LICENSE">MIT License</a> · 仅供学习交流使用</p>
+    <p class="footer-copy">© 2027 <a href="https://dengcb.com">dengcb</a> · <a href="https://github.com/dengcb/weixin-reader-desktop/blob/main/LICENSE">MIT License</a> · 仅供学习交流使用</p>
   </footer>
 
 </div>
