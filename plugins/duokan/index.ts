@@ -616,13 +616,13 @@ export class DuokanPlugin extends BaseWebPlugin {
       // 窗口变宽/变矮后不再需要补偿：恢复默认并清除自动档记录
       await api.storage.remove(AUTO_ZOOM_KEY);
       await api.settings.set('zoom', 1.0);
-      invoke('apply_site_zoom', { siteId: this.manifest.id });
+      invoke('apply_site_zoom', { siteId: this.manifest.id }).catch(() => undefined);
       logToFile('[Duokan] spread zoom released (viewport fits native double page)');
       return;
     }
     await api.storage.set(AUTO_ZOOM_KEY, target);
     await api.settings.set('zoom', target);
-    invoke('apply_site_zoom', { siteId: this.manifest.id });
+    invoke('apply_site_zoom', { siteId: this.manifest.id }).catch(() => undefined);
     logToFile(
       `[Duokan] spread zoom applied: ${target}`
       + ` (viewport ${window.innerWidth}x${window.innerHeight})`,

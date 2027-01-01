@@ -92,7 +92,7 @@ export class AppManager {
     };
 
     this.visibilitychangeHandler = () => {
-      if (document.visibilityState === 'hidden') {
+      if (document.visibilityState === 'hidden' && !settingsStore.get().autoFlip?.keepAwake) {
         this.clearAutoFlipOnExit();
       }
     };
@@ -120,7 +120,7 @@ export class AppManager {
           interval: settings.autoFlip.interval || 15,
           keepAwake: settings.autoFlip.keepAwake !== false
         }
-      });
+      }).catch(() => undefined);
     }
   }
 

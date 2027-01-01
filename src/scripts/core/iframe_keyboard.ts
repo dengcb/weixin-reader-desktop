@@ -24,10 +24,15 @@ interface FrameAwareMouseEvent extends MouseEvent {
 
 const topLevelClientY = (event: MouseEvent, frame: Element): number => {
   try {
-    const rect = frame.getBoundingClientRect();
-    return frame.ownerDocument === document
-      ? event.clientY
-      : event.clientY + rect.top;
+    let y = event.clientY;
+    let current: Element | null = frame;
+    while (current) {
+      y += current.getBoundingClientRect().top;
+      current = current.ownerDocument === document
+        ? null
+        : current.ownerDocument.defaultView?.frameElement ?? null;
+    }
+    return y;
   } catch {
     return event.clientY;
   }
@@ -93,7 +98,7 @@ export const attachEventToSameOriginIframes = (
   eventType: SameOriginFrameEvent,
   handler: (event: never) => void,
 ): (() => void) => {
-  const instrumented = new WeakSet<HTMLIFrameElement>();
+  const loadListeners = new Map<HTMLIFrameElement, EventListener>();
   // 缓存每个 doc 的 wrapped 监听器引用——removeEventListener 需要同一引用
   const attached = new Map<Document, EventListener>();
   // 每个已挂载文档对应的 DOM 观察器（按 doc 索引，注销单个文档时可精准断开）
@@ -149,25 +154,34 @@ export const attachEventToSameOriginIframes = (
       docObserver.observe(doc.documentElement, { childList: true, subtree: true });
     }
     docObservers.set(doc, docObserver);
+    // 观察器只报告新增节点，挂载时已存在的嵌套 iframe 需主动扫描
+    doc.querySelectorAll('iframe').forEach(child => instrument(child));
   };
 
   const instrument = (iframe: Element): void => {
-    if (instrumented.has(iframe as HTMLIFrameElement)) return;
-    instrumented.add(iframe as HTMLIFrameElement);
+    const frame = iframe as HTMLIFrameElement;
+    if (detached || loadListeners.has(frame)) return;
+    let current: Document | null = null;
     const tryAttach = (): void => {
+      let next: Document | null = null;
       try {
-        attachDoc((iframe as HTMLIFrameElement).contentDocument);
+        next = frame.contentDocument;
       } catch {
         // 跨域 iframe：contentDocument 不可访问，无法转发
       }
+      if (current && current !== next) detachDoc(current);
+      current = next;
+      attachDoc(next);
     };
-    // 已加载完成的 iframe 立即挂载；未完成的等 load 事件（不同源时 load 后访问仍会抛错，已兜底）
+    // 已加载完成的 iframe 立即挂载；之后每次 load（首次完成或换章重载）都会换成新文档
+    loadListeners.set(frame, tryAttach);
+    frame.addEventListener('load', tryAttach);
     tryAttach();
-    iframe.addEventListener('load', tryAttach, { once: true });
   };
 
   const isIframe = (node: Node): node is Element => node.nodeName === 'IFRAME';
 
+  let detached = false;
   const observer = new MutationObserver(records => {
     for (const record of records) {
       for (const node of record.addedNodes) {
@@ -189,7 +203,6 @@ export const attachEventToSameOriginIframes = (
     document.querySelectorAll('iframe').forEach(node => instrument(node));
     observer.observe(document.documentElement, { childList: true, subtree: true });
   };
-  let detached = false;
   const onDomReady = (): void => {
     document.removeEventListener('DOMContentLoaded', onDomReady);
     if (!detached) scan();
@@ -218,6 +231,10 @@ export const attachEventToSameOriginIframes = (
     detached = true;
     observer.disconnect();
     document.removeEventListener('DOMContentLoaded', onDomReady);
+    for (const [frame, listener] of loadListeners) {
+      frame.removeEventListener('load', listener);
+    }
+    loadListeners.clear();
     if (pointerSubscriber) {
       pointerDocSubscribers.delete(pointerSubscriber);
       pointerSubscriber = null;
@@ -278,6 +295,8 @@ export const observeSameOriginPointerDocuments = (callbacks: {
       docObserver.observe(doc.documentElement, { childList: true, subtree: true });
     }
     docObservers.set(doc, docObserver);
+    // 观察器只报告新增节点，挂载时已存在的嵌套 iframe 需主动扫描
+    doc.querySelectorAll('iframe').forEach(child => instrument(child));
   };
 
   const instrument = (iframe: Element): void => {

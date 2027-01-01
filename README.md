@@ -317,13 +317,12 @@ bun run release:all      # 正式构建 macOS ARM + Intel，生成发布元数�
 bun run release:upload   # 创建 tag/draft、上传 macOS、触发 Windows x64 + ARM64 与 Linux x86_64 + ARM64 workflow
 bun run release:status   # 查看 Windows workflow、资产、SHA-256 和 Authenticode
 bun run release:publish  # 校验全部平台、生成 latest.json、输入完整 tag 后发布
-
-正式版发布后，**Mirror release to R2** 把已发布文件镜像到 Cloudflare R2。应用从 `https://cdn.dengcb.net/reader/latest.json` 读清单，再从 `https://cdn.dengcb.net/reader/vX.Y.Z/` 下载安装包。清单里的平台地址仍写 GitHub Release，旧版本继续从 GitHub 下载；当前版本核对这条地址后才改走 CDN。补传或重试：Actions → Mirror release to R2，在默认分支填入已发布 tag。仓库 secrets 用 `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`，变量用 `R2_BUCKET`、`R2_ENDPOINT`。
-
 bun run release:arm      # 单架构诊断构建，不能直接正式上传
 bun run release:intel    # 单架构诊断构建，不能直接正式上传
 bun run release:clear    # 清理本地发布文件
 ```
+
+正式版发布后，**Mirror release to R2** 把已发布文件镜像到 Cloudflare R2。应用从 `https://cdn.dengcb.net/reader/latest.json` 读清单，再从 `https://cdn.dengcb.net/reader/vX.Y.Z/` 下载安装包。清单里的平台地址仍写 GitHub Release，旧版本继续从 GitHub 下载；当前版本核对这条地址后才改走 CDN。补传或重试：Actions → Mirror release to R2，在默认分支填入已发布 tag。仓库 secrets 用 `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`，变量用 `R2_BUCKET`、`R2_ENDPOINT`。
 
 ### ✅ 测试
 

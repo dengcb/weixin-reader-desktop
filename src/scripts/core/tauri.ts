@@ -21,8 +21,8 @@ export const invoke = <T = any>(cmd: string, args?: Record<string, any>): Promis
     if (window.__TAURI__) {
         return window.__TAURI__.core.invoke(cmd, args);
     } else {
-        log.warn(`[Tauri] Invoke '${cmd}' failed: API not found`);
-        return Promise.resolve({} as T);
+        // 必须 reject：返回空对象会被调用方当成真实结果（设置被默认值覆盖、误判全屏）
+        return Promise.reject(new Error(`[Tauri] Invoke '${cmd}' failed: API not found`));
     }
 };
 

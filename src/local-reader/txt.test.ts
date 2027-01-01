@@ -64,3 +64,20 @@ describe('PDF 提取文本章节形态', () => {
     expect(chapters[0].title).toBe('测试书');
   });
 });
+
+describe('真实 TXT 的排版与脏字符', () => {
+  it('识别用全角空格缩进或分隔的章节标题', () => {
+    const input = '　　第一章　起点\n　　正文甲\n第二章　\n　　第一章的内容不是标题\n第三章 终点\n正文丙';
+    expect(splitTxtChapters(input, '测试书').map(c => c.title)).toEqual(['第一章　起点', '第二章', '第三章 终点']);
+  });
+
+  it('去掉 XML 不允许的控制字符，保留正文与换行', () => {
+    const html = txtChapterToXHTML({
+      id: 'txt-0', title: '第\x01一章', text: '第一章\n前半\x1a\x00后半\uFFFF\n表情😀\t末尾', start: 0,
+    });
+    expect(html).not.toMatch(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/);
+    expect(html).toContain('<title>第一章</title>');
+    expect(html).toContain('<p>前半后半</p>');
+    expect(html).toContain('<p>表情😀\t末尾</p>');
+  });
+});

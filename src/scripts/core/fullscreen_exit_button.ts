@@ -129,6 +129,29 @@ export const ensureExitButton = (doc: Document): HTMLButtonElement | null => {
 };
 
 /**
+ * 绑定退出动作。指针点击在 pointerdown 按几何位置判定，绕开站点顶栏的层叠遮挡；
+ * 随后的 click 属于同一次点击，再次触发会立即切回全屏，因此 click 只响应
+ * 键盘与辅助技术（detail 为 0）。
+ */
+export const bindExitAction = (button: HTMLButtonElement, onExit: () => void): void => {
+  if (button.dataset.wxrdManagedHit === '1') return;
+  button.dataset.wxrdManagedHit = '1';
+  button.ownerDocument.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || !button.classList.contains('wxrd-edge-shown')) return;
+    const rect = button.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right
+      || event.clientY < rect.top || event.clientY > rect.bottom) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    onExit();
+  }, true);
+  button.addEventListener('click', (event) => {
+    event.preventDefault();
+    if (event.detail === 0) onExit();
+  });
+};
+
+/**
  * 显示按钮并安排自动隐藏；返回应记录的调度时间戳（供测试断言），
  * 触发条件不满足时返回 null。
  */

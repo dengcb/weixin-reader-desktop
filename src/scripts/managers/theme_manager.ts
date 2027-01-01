@@ -1,5 +1,6 @@
 import { injectCSS, removeCSS } from '../core/utils';
 import { getPluginLoader } from '../core/plugin_loader';
+import { createSiteContext } from '../core/site_context';
 
 export class ThemeManager {
   // Store references for cleanup
@@ -33,7 +34,8 @@ export class ThemeManager {
 
   private applyTheme(isDark: boolean) {
     const isIframe = window.self !== window.top;
-    const invertActive = isDark && !this.nativeThemeHandoff();
+    // 正文配色由阅读页自己决定；SPA 会在正文与书城间切换，每次应用都要重新判定
+    const invertActive = isDark && !this.nativeThemeHandoff() && !createSiteContext().isReaderPage;
     // 反色激活标记：自有浮层（⌘L 书城切换、切换过场）据此二次反转抵消，
     // 不再被站点的反色滤镜一起反色（2026-11-06 用户报告）
     document.documentElement.classList.toggle('wxrd-theme-inverted', invertActive && !isIframe);
@@ -70,12 +72,7 @@ export class ThemeManager {
     const finalCss = isIframe ? cssContent : (cssRoot + cssContent);
     const id = 'wxrd-dark-mode-filter';
 
-    if (this.nativeThemeHandoff()) {
-      removeCSS(id);
-      return;
-    }
-
-    if (isDark) {
+    if (invertActive) {
       injectCSS(id, finalCss);
     } else {
       removeCSS(id);
@@ -121,5 +118,6 @@ export class ThemeManager {
 
     // Clean up injected CSS
     removeCSS('wxrd-dark-mode-filter');
+    document.documentElement.classList.remove('wxrd-theme-inverted');
   }
 }

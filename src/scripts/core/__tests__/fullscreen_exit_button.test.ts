@@ -1,5 +1,6 @@
 import { describe, expect, test, beforeEach } from 'bun:test';
 import {
+  bindExitAction,
   EXIT_BUTTON_ID,
   EXIT_BUTTON_EDGE_PX,
   EXIT_BUTTON_LINGER_MS,
@@ -21,6 +22,25 @@ describe('fullscreen_exit_button（dev.9 退出全屏叉号）', () => {
     expect(isEdgeHit(-1)).toBe(false);
     expect(isEdgeHit(EXIT_BUTTON_EDGE_PX + 0.1)).toBe(false);
     expect(isEdgeHit(500)).toBe(false);
+  });
+
+  test('bindExitAction：一次指针点击只触发一次，键盘激活仍可用', () => {
+    const button = ensureExitButton(document)!;
+    button.getBoundingClientRect = () => ({ left: 0, right: 88, top: 0, bottom: 88 }) as DOMRect;
+    button.classList.add('wxrd-edge-shown');
+    let exits = 0;
+    bindExitAction(button, () => { exits += 1; });
+    bindExitAction(button, () => { exits += 1; });
+
+    button.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 40, clientY: 40 }));
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    expect(exits).toBe(1);
+
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+    expect(exits).toBe(2);
+
+    document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 200, clientY: 200 }));
+    expect(exits).toBe(2);
   });
 
   test('ensureExitButton：幂等 + 双主题 CSS 注入 + 语义属性', () => {

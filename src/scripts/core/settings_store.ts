@@ -272,6 +272,11 @@ private async initialize(generation: number): Promise<void> {
     return operation;
   }
 
+  /** 写入期间可能已收到其他窗口提交的更新版本，旧快照不得覆盖它。 */
+  private newest(candidate: AppSettings): AppSettings {
+    return this.document._version > candidate._version ? this.document : candidate;
+  }
+
   private async persistPatch(patch: SettingsPatch): Promise<void> {
     let stable = this.document;
     this.document = applyPatch(stable, patch);
@@ -280,23 +285,23 @@ private async initialize(generation: number): Promise<void> {
     try {
       let outcome = await this.sendPatch(stable._version, patch);
       if (outcome.status === 'conflict') {
-        stable = normalizeDocument(outcome.latest);
+        stable = this.newest(normalizeDocument(outcome.latest));
         this.document = applyPatch(stable, patch);
         this.notify();
         outcome = await this.sendPatch(stable._version, patch);
       }
 
       if (outcome.status === 'conflict') {
-        stable = normalizeDocument(outcome.latest);
+        stable = this.newest(normalizeDocument(outcome.latest));
         this.document = stable;
         this.notify();
         throw new Error('Settings changed again while retrying patch');
       }
 
-      this.document = normalizeDocument(outcome.settings);
+      this.document = this.newest(normalizeDocument(outcome.settings));
       this.notify();
     } catch (error) {
-      this.document = stable;
+      this.document = this.newest(stable);
       this.notify();
       log.error('[SettingsStore] Failed to persist settings patch', error);
       throw error;

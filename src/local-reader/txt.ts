@@ -7,7 +7,7 @@ export interface TxtChapter {
 
 const NUMBER = '〇零一二三四五六七八九十百千万两0-9０-９';
 export const TXT_CHAPTER_HEADING = new RegExp(
-  `^[\\t ]*(?:第[${NUMBER}]+[章节卷回篇部集]|卷[${NUMBER}]+|Chapter[\\t ]+[0-9０-９]+)(?:[\\t ：:、.-]+[^\\n]{0,80})?[\\t ]*$`,
+  `^[\\t \\u3000]*(?:第[${NUMBER}]+[章节卷回篇部集]|卷[${NUMBER}]+|Chapter[\\t ]+[0-9０-９]+)(?:[\\t \\u3000：:、.-]+[^\\n]{0,80})?[\\t \\u3000]*$`,
   'gim',
 );
 // PDF 提取文本的第二形态：KindleGen/排版工具常把章节标成「中文数字序号 +
@@ -65,7 +65,12 @@ export const splitTxtChapters = (input: string, bookTitle: string, extraHeadings
   })];
 };
 
+// 章节按 XML 解析，混入一个非法字符（TXT 末尾的 0x1A、PDF 提取出的控制符等）
+// 就会让整章变成解析错误页。
+const XML_ILLEGAL = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g;
+
 const escapeHTML = (value: string): string => value
+  .replace(XML_ILLEGAL, '')
   .replace(/&/g, '&amp;')
   .replace(/</g, '&lt;')
   .replace(/>/g, '&gt;')
