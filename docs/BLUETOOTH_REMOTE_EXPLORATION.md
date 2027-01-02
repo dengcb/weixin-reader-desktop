@@ -402,7 +402,8 @@ macOS 上小米遥控器的音量键、返回键、语音键不可用，是 macO
 - **前景轻量 `WH_KEYBOARD_LL`（2026-11-30，零提权）**：仅在小米遥控器在位且主窗口聚焦时生效（`VK_SLEEP` 额外允许摸鱼隐藏态，便于恢复窗口或长按退出），离开应用或断开遥控器 100% 透传；拦截 `VK_SLEEP (0x5F)` 防电脑休眠并转 `remote_actions::handle_power_phase`（短按摸鱼 / 长按 1 秒退出），拦截 `VK_F5 (0x74)` 防 WebView2 刷新并转 `remote_actions::handle_voice_phase`（短按翻转本机麦克风语音翻页开关）。跳过全部 `LLKHF_INJECTED` 事件，并严格遵守「DOWN 全吞才吞 UP，任一 DOWN 泄漏则 UP 必放行」防粘键配对，应用退出时卸载钩子。
 - 电源键与语音键统一收口到跨平台壳层模块 `src-tauri/src/remote_actions.rs`；前端 `RemoteManager` 同步拦截 Windows `ContextMenu` 键与键盘触发的 `contextmenu`（`button === 0`），避免弹浏览器右键菜单且不影响鼠标右键。
 - 边沿状态机去自动重复；`WM_INPUT_DEVICE_CHANGE` 清归因缓存，设备移除或离位时复位边沿、配对状态与挂起的长按计时防粘键/误退出。
-- 验证状态：路径匹配 / VK 映射 / 消费页解析 / LL 钩子门禁与防粘键 / 边沿去重全量纯逻辑单测通过；`x86_64-pc-windows-msvc` `cargo-xwin check` 通过；**运行时行为待 Windows 真机验收**。
+- **跨通道镜像去重（2027-01-02，参考 remote-mic Windows f07f4999 真机结论、独立实现）**：同一次物理按压可能经键盘 TLC 与消费页 TLC（电源/语音还经 LL 钩子）镜像成对到达，两套独立边沿状态机若不互认会一次按键双触发。`dispatch_gated` 在派发前经纯逻辑 `dedup_cross_channel` 裁决：40ms 窗内首个按下沿为主、其余通道按下沿视为镜像吞掉并连带吞其配对松开；同通道松开后的新按下沿与超窗按下沿开启新对（保留快速连按）；按压对到齐且超窗才清除，设备移除时统一清空。
+- 验证状态：路径匹配 / VK 映射 / 消费页解析 / LL 钩子门禁与防粘键 / 边沿去重 / 跨通道镜像去重全量纯逻辑单测通过；`x86_64-pc-windows-msvc` `cargo-xwin check` 通过；**运行时行为待 Windows 真机验收**。
 
 ### Windows 语音可行性更正（2026-11-02）
 

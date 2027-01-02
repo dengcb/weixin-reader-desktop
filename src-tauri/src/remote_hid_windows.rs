@@ -12,6 +12,8 @@
 //!     TV（`VK_OEM_3`）、语音（`F5` 兜底）、标准媒体音量键（`0xAF/0xAE`）以及
 //!     RC001 老固件厂商键族（`VK 0xFF` + 扫描码：返回/音量±/电源）。
 //!   - 消费页通道接收支持 Consumer Control TLC 的型号原始 HID 报告。
+//!   - 同一次物理按压可能经键盘/消费页（及电源/语音的 LL 钩子）镜像到达，
+//!     派发前经 `dedup_cross_channel` 做 40ms 跨通道镜像去重，防一次按键双触发。
 //!   - 方向（`0x25–0x28`）与 OK（`0x0D`）继续由 WebView 键盘路径承接。
 //! - **前景轻量 `WH_KEYBOARD_LL`（零提权、纯原子微秒裁决）**：
 //!   - 仅当小米遥控器在位且主窗口聚焦（`VK_SLEEP` 额外允许摸鱼隐藏态以便唤醒）
@@ -225,6 +227,129 @@ pub(crate) fn hid_button_transitions(
     events
 }
 
+/// Raw Input / 低级钩子的按键来源通道。同一次物理按压可能经键盘通道与
+/// HID 通道（以及电源/语音的 LL 钩子）镜像到达，需跨通道去重。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) enum HidSource {
+    Keyboard,
+    Hid,
+    Hook,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+impl HidSource {
+    fn bit(self) -> u8 {
+        match self {
+            Self::Keyboard => 1,
+            Self::Hid => 2,
+            Self::Hook => 4,
+        }
+    }
+}
+
+/// 跨通道镜像去重窗口：同一物理按压在键盘/HID/钩子间的到达时间差极小
+/// （参考 remote-mic Windows 真机结论，40ms 内成对出现）。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+const CROSS_CHANNEL_WINDOW_MS: u64 = 40;
+
+/// 单按键的一次「物理按压对」：首个到达的通道为主，窗口内其余通道的
+/// 按下沿视为镜像被吞，其配对松开也一并吞掉。
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) struct MirrorPair {
+    primary: HidSource,
+    primary_at_ms: u64,
+    primary_released: bool,
+    /// 已吞掉按下沿的镜像通道位掩码。
+    mirror_pressed: u8,
+    /// 已吞掉松开沿的镜像通道位掩码。
+    mirror_released: u8,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn new_mirror_pair(source: HidSource, now_ms: u64) -> MirrorPair {
+    MirrorPair {
+        primary: source,
+        primary_at_ms: now_ms,
+        primary_released: false,
+        mirror_pressed: 0,
+        mirror_released: 0,
+    }
+}
+
+/// 跨通道镜像去重纯裁决（零 IO、跨平台可单测）。返回 `true` 表示应派发。
+///
+/// 规则：
+/// - 窗口内（≤40ms）同一按键来自其它通道的按下沿视为镜像吞掉（含第三通道），
+///   只有首个按下沿派发；同通道在松开之后的新按下沿开启新对（保留快速连按），
+///   窗口外的按下沿 likewise 开启新对。
+/// - 主通道松开照常派发；已吞按下的镜像通道松开一并吞掉。
+/// - 按压对在主与全部镜像松开到齐、且已超出窗口后才清除，以便吸收快速轻点
+///   时迟到的镜像沿；设备移除时由 `reset_active_states` 统一清空。
+/// - 未记录过按下沿的来源，其松开照常派发，避免丢失合法松开。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn dedup_cross_channel(
+    pairs: &mut HashMap<&'static str, MirrorPair>,
+    button: &'static str,
+    phase: &str,
+    source: HidSource,
+    now_ms: u64,
+) -> bool {
+    if phase == "press" {
+        if let Some(pair) = pairs.get(&button).copied() {
+            if now_ms.saturating_sub(pair.primary_at_ms) <= CROSS_CHANNEL_WINDOW_MS {
+                if source == pair.primary && pair.primary_released {
+                    pairs.insert(button, new_mirror_pair(source, now_ms));
+                    return true;
+                }
+                let mut updated = pair;
+                if source != pair.primary {
+                    updated.mirror_pressed |= source.bit();
+                }
+                pairs.insert(button, updated);
+                return false;
+            }
+        }
+        pairs.insert(button, new_mirror_pair(source, now_ms));
+        return true;
+    }
+
+    match pairs.get(&button).copied() {
+        Some(mut pair) => {
+            if pair.mirror_pressed & source.bit() != 0 {
+                pair.mirror_released |= source.bit();
+                settle_mirror_pair(pairs, button, pair, now_ms);
+                return false;
+            }
+            if source == pair.primary {
+                pair.primary_released = true;
+                settle_mirror_pair(pairs, button, pair, now_ms);
+                return true;
+            }
+            true
+        }
+        None => true,
+    }
+}
+
+/// 松开到齐且超出窗口后清除按压对；否则保留以吸收迟到的镜像沿。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn settle_mirror_pair(
+    pairs: &mut HashMap<&'static str, MirrorPair>,
+    button: &'static str,
+    pair: MirrorPair,
+    now_ms: u64,
+) {
+    let done = pair.primary_released
+        && (pair.mirror_released & pair.mirror_pressed) == pair.mirror_pressed;
+    if done && now_ms.saturating_sub(pair.primary_at_ms) > CROSS_CHANNEL_WINDOW_MS {
+        pairs.remove(&button);
+    } else {
+        pairs.insert(button, pair);
+    }
+}
+
 /// 前台轻量 `WH_KEYBOARD_LL` 钩子的单事件纯裁决结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LlHookDecision {
@@ -325,10 +450,10 @@ pub(crate) fn decide_ll_hook(
 #[cfg(target_os = "windows")]
 mod win {
     use super::{
-        button_for_keyboard, buttons_for_hid_report, decide_ll_hook,
+        button_for_keyboard, buttons_for_hid_report, decide_ll_hook, dedup_cross_channel,
         device_path_matches_xiaomi_remote, edge_phase, hid_button_transitions,
-        is_main_window_focused, parse_raw_hid_body, BUTTON_EVENT, PAIRING_NONE, TARGET, VK_F5,
-        VK_SLEEP,
+        is_main_window_focused, parse_raw_hid_body, HidSource, MirrorPair, BUTTON_EVENT,
+        PAIRING_NONE, TARGET, VK_F5, VK_SLEEP,
     };
     use serde_json::json;
     use std::collections::{HashMap, HashSet};
@@ -371,6 +496,8 @@ mod win {
         active_keyboard: Mutex<HashMap<&'static str, bool>>,
         /// 消费页 HID 通道当前按下的按键集合。
         active_hid: Mutex<HashSet<&'static str>>,
+        /// 跨通道（键盘/HID/LL 钩子）镜像去重状态。
+        dedup: Mutex<HashMap<&'static str, MirrorPair>>,
     }
 
     static STARTED: AtomicBool = AtomicBool::new(false);
@@ -393,6 +520,7 @@ mod win {
             attribution: Mutex::new(HashMap::new()),
             active_keyboard: Mutex::new(HashMap::new()),
             active_hid: Mutex::new(HashSet::new()),
+            dedup: Mutex::new(HashMap::new()),
         }));
         thread::Builder::new()
             .name("remote-hid-raw-input".into())
@@ -540,7 +668,7 @@ mod win {
                     slot.store(decision.next_pairing, Ordering::SeqCst);
                     if let (Some(button), Some(phase)) = (decision.button, decision.phase) {
                         if let Some(ctx) = CONTEXT.get() {
-                            dispatch_button(&ctx.app, button, phase);
+                            dispatch_gated(ctx, button, phase, HidSource::Hook);
                         }
                     }
                     if decision.swallow {
@@ -603,6 +731,9 @@ mod win {
         }
         if let Ok(mut active_hid) = ctx.active_hid.lock() {
             active_hid.clear();
+        }
+        if let Ok(mut dedup) = ctx.dedup.lock() {
+            dedup.clear();
         }
         SLEEP_PAIRING.store(PAIRING_NONE, Ordering::SeqCst);
         F5_PAIRING.store(PAIRING_NONE, Ordering::SeqCst);
@@ -700,7 +831,7 @@ mod win {
                 return;
             };
             drop(active);
-            dispatch_button(&ctx.app, button, phase);
+            dispatch_gated(ctx, button, phase, HidSource::Keyboard);
             return;
         }
 
@@ -722,9 +853,36 @@ mod win {
                     events
                 };
                 for (button, phase) in events {
-                    dispatch_button(&ctx.app, button, phase);
+                    dispatch_gated(ctx, button, phase, HidSource::Hid);
                 }
             }
+        }
+    }
+
+    /// 单调毫秒时钟（跨通道去重窗口判定用）。
+    fn now_ms() -> u64 {
+        static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+        EPOCH
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_millis() as u64
+    }
+
+    /// 来源感知的门控派发：先经跨通道镜像去重，仅主通道事件真正派发。
+    fn dispatch_gated(
+        ctx: &WinContext,
+        button: &'static str,
+        phase: &'static str,
+        source: HidSource,
+    ) {
+        let dispatch = {
+            let Ok(mut pairs) = ctx.dedup.lock() else {
+                return;
+            };
+            dedup_cross_channel(&mut pairs, button, phase, source, now_ms())
+        };
+        if dispatch {
+            dispatch_button(&ctx.app, button, phase);
         }
     }
 
@@ -958,5 +1116,85 @@ mod tests {
         assert_eq!(edge_phase(&mut active, "tv", true), Some("release"));
         assert_eq!(edge_phase(&mut active, "tv", true), None);
         assert_eq!(edge_phase(&mut active, "tv", false), Some("press"));
+    }
+
+    #[test]
+    fn cross_channel_mirror_pair_swallowed() {
+        let mut pairs = HashMap::new();
+        // 键盘为主，HID 镜像：按下/松开各只派发一次
+        assert!(dedup_cross_channel(&mut pairs, "home", "press", HidSource::Keyboard, 0));
+        assert!(!dedup_cross_channel(&mut pairs, "home", "press", HidSource::Hid, 5));
+        assert!(dedup_cross_channel(&mut pairs, "home", "release", HidSource::Keyboard, 100));
+        assert!(!dedup_cross_channel(&mut pairs, "home", "release", HidSource::Hid, 105));
+        assert!(pairs.is_empty());
+    }
+
+    #[test]
+    fn cross_channel_interleaved_single_action() {
+        let mut pairs = HashMap::new();
+        let mut presses = 0;
+        let mut releases = 0;
+        for (phase, src, t) in [
+            ("press", HidSource::Keyboard, 0u64),
+            ("press", HidSource::Hid, 3),
+            ("release", HidSource::Keyboard, 80),
+            ("release", HidSource::Hid, 83),
+        ] {
+            if dedup_cross_channel(&mut pairs, "menu", phase, src, t) {
+                if phase == "press" {
+                    presses += 1;
+                } else {
+                    releases += 1;
+                }
+            }
+        }
+        assert_eq!((presses, releases), (1, 1));
+    }
+
+    #[test]
+    fn cross_channel_three_sources_single_action() {
+        let mut pairs = HashMap::new();
+        // 电源/语音可能同时经 LL 钩子 + 键盘 + HID 三来源到达
+        assert!(dedup_cross_channel(&mut pairs, "voice", "press", HidSource::Hook, 0));
+        assert!(!dedup_cross_channel(&mut pairs, "voice", "press", HidSource::Keyboard, 2));
+        assert!(!dedup_cross_channel(&mut pairs, "voice", "press", HidSource::Hid, 4));
+        assert!(dedup_cross_channel(&mut pairs, "voice", "release", HidSource::Hook, 200));
+        assert!(!dedup_cross_channel(&mut pairs, "voice", "release", HidSource::Keyboard, 202));
+        assert!(!dedup_cross_channel(&mut pairs, "voice", "release", HidSource::Hid, 204));
+        assert!(pairs.is_empty());
+    }
+
+    #[test]
+    fn cross_channel_sequential_mirror_cycles_swallowed() {
+        let mut pairs = HashMap::new();
+        // 两通道各自闭合完整周期，但仍是同一次物理按压（HID 按下仍在 40ms 窗内）
+        assert!(dedup_cross_channel(&mut pairs, "tv", "press", HidSource::Keyboard, 0));
+        assert!(dedup_cross_channel(&mut pairs, "tv", "release", HidSource::Keyboard, 10));
+        assert!(!dedup_cross_channel(&mut pairs, "tv", "press", HidSource::Hid, 20));
+        assert!(!dedup_cross_channel(&mut pairs, "tv", "release", HidSource::Hid, 30));
+    }
+
+    #[test]
+    fn cross_channel_rapid_repress_after_release_dispatched() {
+        let mut pairs = HashMap::new();
+        assert!(dedup_cross_channel(&mut pairs, "home", "press", HidSource::Keyboard, 0));
+        assert!(dedup_cross_channel(&mut pairs, "home", "release", HidSource::Keyboard, 10));
+        // 同通道松开后的新一次物理按压（快速连按）不被吞
+        assert!(dedup_cross_channel(&mut pairs, "home", "press", HidSource::Keyboard, 20));
+    }
+
+    #[test]
+    fn cross_channel_outside_window_starts_new_pair() {
+        let mut pairs = HashMap::new();
+        assert!(dedup_cross_channel(&mut pairs, "back", "press", HidSource::Keyboard, 0));
+        // 超出 40ms 窗视为新按压
+        assert!(dedup_cross_channel(&mut pairs, "back", "press", HidSource::Hid, 50));
+    }
+
+    #[test]
+    fn cross_channel_unknown_release_dispatched() {
+        let mut pairs = HashMap::new();
+        // 无对应按下记录的松开照常派发，避免丢松开
+        assert!(dedup_cross_channel(&mut pairs, "home", "release", HidSource::Hid, 0));
     }
 }
